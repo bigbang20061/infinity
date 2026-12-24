@@ -85,8 +85,7 @@ async fn cycle(db: &Db, world: &Arc<World>, system: i64, order: Order) -> Result
         EFFECT_EXCLUDED_6465 | EFFECT_EXCLUDED_6431 => super::damage::fire(db, world, system, order).await,
         EFFECT_EXCLUDED_6435 | EFFECT_EXCLUDED_6436 | EFFECT_EXCLUDED_6464 |
         EFFECT_EXCLUDED_6437 | EFFECT_EXCLUDED_6434 => super::ewar::apply(db, world, system, order).await,
-        EFFECT_EXCLUDED_6440 | EFFECT_EXCLUDED_6441 | EFFECT_EXCLUDED_6439 |
-        EFFECT_EXCLUDED_6442 => super::mobility::apply(db, world, system, order).await,
+        _ if order.mobility() => super::mobility::apply(db, world, system, order).await,
         EFFECT_EXCLUDED_6485 => super::bomb::launch(db, world, system, order).await,
         EFFECT_EXCLUDED_6554 => super::kamikaze::attack(db, world, system, order).await,
         _ => Err(refuse()),

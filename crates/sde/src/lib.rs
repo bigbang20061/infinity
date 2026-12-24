@@ -16,7 +16,9 @@ pub mod dbuff;
 pub mod dogma;
 pub mod dungeons;
 pub mod dynamic_items;
+pub mod ess;
 pub mod expert_systems;
+pub mod facwar;
 pub mod factions;
 pub mod graphic_locations;
 pub mod industry;
@@ -25,8 +27,10 @@ pub mod legacy_achievements;
 pub mod lp_offers;
 pub mod map;
 pub mod missions;
+pub mod planetary;
 pub mod prices;
 pub mod rapid_licences;
+pub mod random_jump;
 pub mod repairable_ship;
 pub mod rookie_fits;
 pub mod rows;
@@ -37,6 +41,8 @@ pub mod sovereignty;
 pub mod sov_resources;
 pub mod soul_bound;
 pub mod space_components;
+pub mod starbases;
+pub mod structures;
 pub mod store;
 pub mod super_weapons;
 pub mod typelists;
@@ -64,7 +70,9 @@ pub struct Sde {
     pub dogma: dogma::Dogma,
     pub dbuffs: dbuff::Dbuffs,
     pub dynamic_items: dynamic_items::DynamicItems,
+    pub ess: ess::Ess,
     pub expert_systems: expert_systems::ExpertSystems,
+    pub facwar: facwar::Definitions,
     pub skill_plans: skill_plans::SkillPlans,
     pub accounting: accounting::Accounting,
     pub map: map::Map,
@@ -77,11 +85,15 @@ pub struct Sde {
     pub localization: localization::Localization,
     pub wrecks: wrecks::Wrecks,
     pub industry: industry::Industry,
+    pub starbases: starbases::Definitions,
+    pub structures: structures::Definitions,
     pub store: store::Store,
     pub ship_skins: ship_skins::ShipSkins,
     pub characters: characters::Characters,
     pub rookie_fits: Arc<rookie_fits::RookieFits>,
     pub typelists: typelists::TypeLists,
+    pub random_jump: random_jump::Pools,
+    pub planetary: planetary::Definitions,
     pub prices: prices::Prices,
     pub lp_offers: lp_offers::LpOffers,
     pub repairable_ship: repairable_ship::RepairableShip,

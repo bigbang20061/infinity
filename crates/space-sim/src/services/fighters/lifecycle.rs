@@ -177,6 +177,13 @@ pub(super) async fn release_job(tx: &impl Executor, owned: &OwnedTask) -> Result
     Ok(())
 }
 
+/// A refused landing point is a completed launch attempt, not a missing
+/// actor snapshot (which must remain retryable).
+pub(super) enum LaunchSnapshot {
+    Blocked,
+    Clear([f64; 3], Vec<crate::services::effects::projection::Projection>, Vec<crate::services::effects::projection::Projection>, Vec<infinity_dogma::runtime::RuntimeModifierSource>),
+}
+
 /// Scheduler-visible completion. `NotDue` is not success.
 #[derive(Clone, Copy)]
 pub(crate) enum Completion { Applied(&'static str), NotDue, Obsolete }
@@ -215,7 +222,12 @@ pub(super) async fn complete_owned<X: Send>(tx: &crate::db::Transaction<'_>, out
     let current_item = load_items(tx, sde.as_ref(), ItemQuery::Id(squadron)).await.map_err(db_err)?.into_iter().next().ok_or_else(refuse)?;
     if current_item.type_id != owned.item_type || current_item.quantity != owned.item_quantity || current_item.singleton != owned.item_singleton
         || current_item.owner_id != owned.item_owner || current_item.location_id != owned.item_location || current_item.flag_id != owned.item_flag { return Err(refuse()); }
-    let phase = if owned.task == Task::Load {
+    let launch = if owned.task == Task::Launch {
+        let (captured, site) = live.take_snapshot().ok_or_else(refuse)?;
+        if system <= 0 || system != captured { return Err(refuse()); }
+        Some(site)
+    } else { None };
+    let phase = if owned.task == Task::Load || matches!(launch, Some(LaunchSnapshot::Blocked)) {
             if current_item.owner_id != owned.controller || current_item.location_id != owned.ship || current_item.flag_id != owned.tube_flag { return Err(refuse()); }
             if fighters::bind(tx, squadron, record.revision, Some(owned.ship), Some(owned.controller), record.control_epoch, READY).await.map_err(db_err)?.is_none() { return Err(refuse()); }
             READY
@@ -234,10 +246,8 @@ pub(super) async fn complete_owned<X: Send>(tx: &crate::db::Transaction<'_>, out
                 (infinity_core::consts::IX_SINGLETON, marshal::Value::Bool(item.singleton)),
             ]);
             EMPTY
-        } else if owned.task == Task::Launch {
+        } else if let Some(LaunchSnapshot::Clear(pos, ship_projections, child_projections, sources)) = launch {
             if current_item.owner_id != owned.controller || current_item.location_id != owned.ship || current_item.flag_id != owned.tube_flag { return Err(refuse()); }
-            let Some((captured, (pos, ship_projections, child_projections, sources))) = live.take_snapshot() else { return Err(refuse()); };
-            if system <= 0 || system != captured { return Err(refuse()); }
             if !infinity_storage::dao::items::fighters::place(tx, squadron, &locked, system, pos).await.map_err(db_err)? { return Err(refuse()); }
             let bound = fighters::bind(tx, squadron, record.revision, Some(owned.ship), Some(owned.controller), record.control_epoch, INSPACE).await.map_err(db_err)?.ok_or_else(refuse)?;
             let roster = super::inventory::prepare(tx, &locked, bound, spec).await?;
@@ -278,12 +288,19 @@ pub(super) async fn complete(db: &crate::db::Db, world: &crate::space::World, ta
         if !live.retain_gate(location.location_id, gate) { return Err(refuse()); }
         let snapshot = world.with(location.location_id, { let (ship, child, controller) = (task.ship, task.squadron, task.controller); move |system| {
             system.expire_projections();
-            let ball = system.pilot_ball(controller).filter(|ball| ball.id == ship && ball.mode != crate::space::MODE_WARP && ball.cloak == 0)?;
+            let (pos, blocked) = system.fighter_launch_site(ship, controller)?;
+            if blocked { return Some((LaunchSnapshot::Blocked, None)); }
+            let ball = system.ball(ship)?;
             let mut sources = system.runtime_sources_anchored(ship, ball.char_id);
             sources.extend(system.runtime_sources_anchored(child, None));
-            Some((ball.position_at(system.now_ms()), ball.corp_id, ball.alliance_id, system.projections_on(ship), system.projections_on(child), sources, crate::space::fighters::capture_parent(system, ship, child, controller)))
+            let affiliation = (ball.corp_id, ball.alliance_id);
+            let site = LaunchSnapshot::Clear(pos, system.projections_on(ship), system.projections_on(child), sources);
+            Some((site, Some((affiliation, crate::space::fighters::capture_parent(system, ship, child, controller)?))))
         } }).await.ok_or_else(|| CallError::Internal(anyhow::anyhow!("system actor stopped")))?.ok_or_else(refuse)?;
-        if !live.retain_snapshot((snapshot.0, snapshot.3, snapshot.4, snapshot.5)) || !live.retain_affiliation((snapshot.1, snapshot.2)) || !snapshot.6.is_some_and(|control| live.retain_control(crate::space::fighters::ControlIntent::Live(control))) { return Err(refuse()); }
+        if !live.retain_snapshot(snapshot.0) { return Err(refuse()); }
+        if let Some((affiliation, control)) = snapshot.1 {
+            if !live.retain_affiliation(affiliation) || !live.retain_control(crate::space::fighters::ControlIntent::Live(control)) { return Err(refuse()); }
+        }
     }
     let sde = world.sde().clone();
     let owner = world.fighters().clone();

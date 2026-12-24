@@ -44,6 +44,40 @@ mod soul_bound;
 #[cfg(feature = "tests-skills")]
 mod alpha_clone;
 
+#[cfg(any(feature = "tests-content", feature = "tests-services", all(feature = "tests-ships", feature = "tests-combat")))]
+fn fw_native_capture(build: impl FnOnce() -> Option<serde_json::Value>) {
+    if std::env::var("INFINITY_FW_NATIVE_CAPTURE").as_deref() != Ok("1") { return; }
+    if let Some(record) = build() { println!("FW_NATIVE_CAPTURE {record}"); }
+}
+
+#[cfg(any(feature = "tests-content", feature = "tests-services"))]
+pub(in crate::services) fn capture_call(call: &infinity_service::call::Call<'_>, result: &infinity_service::call::CallResult) {
+    fw_native_capture(|| {
+        let (kind, field, payload) = match result {
+            Ok(reply) => ("service_result", "reply_hex", infinity_core::hash::hex_bytes(&marshal::dumps(reply))),
+            Err(infinity_service::call::CallError::User { msg, dict }) => {
+                let error = infinity_service::values::user_error(msg, dict.clone());
+                ("service_error", "error_hex", infinity_core::hash::hex_bytes(&marshal::dumps(&error)))
+            }
+            Err(infinity_service::call::CallError::Internal(_)) => return None,
+        };
+        let mut record = serde_json::json!({
+            "kind": kind, "service": call.service, "method": call.method,
+            "args_hex": infinity_core::hash::hex_bytes(&marshal::dumps(&marshal::Value::tuple(call.args.iter().cloned()))),
+        });
+        record[field] = payload.into();
+        Some(record)
+    });
+}
+
+#[cfg(any(feature = "tests-content", all(feature = "tests-ships", feature = "tests-combat")))]
+pub(in crate::services) fn capture_notice(event: &str, args: &[marshal::Value]) {
+    fw_native_capture(|| Some(serde_json::json!({
+        "kind": "notification", "event": event,
+        "args_hex": infinity_core::hash::hex_bytes(&marshal::dumps(&marshal::Value::tuple(args.iter().cloned()))),
+    })));
+}
+
 #[cfg(feature = "tests-content")]
 pub(super) fn database_message(error: &anyhow::Error) -> Option<&str> {
     match error.downcast_ref::<infinity_storage::Error>()? {
@@ -160,7 +194,6 @@ async fn structure_empty_reads_dispatch_without_session_changes() {
     let sid = client.session.sid;
     assert!(client.session.int("structureid").is_none());
     for (service, method) in [
-        ("structureSettings", "CharacterGetServices"),
         ("structureGuests", "GetGuests"),
         ("structureHangarViewMgr", "GetMyHangarViewState"),
     ] {
@@ -347,10 +380,12 @@ async fn closed_structure_dispatch_preserves_fixture_state() {
                 ("structureDirectory", "GetJumpBridgesWithMyAccess", vec![], &empty, Some(Value::tuple([Value::list([]), Value::list([]), Value::list([])]))),
                 ("structureDirectory", "GetStructureDescription", vec![id.clone()], &empty, Some(Value::unicode(""))),
                 ("structureDirectory", "SetStructureDescription", vec![id.clone(), text.clone()], &empty, None),
-                ("structureSettings", "CharacterHasSetting", vec![id.clone(), Value::Int(1)], &empty, Some(Value::Bool(false))),
-                ("structureSettings", "CharacterHasService", vec![id.clone(), Value::Int(1)], &empty, Some(Value::Bool(false))),
-                ("structureSettings", "CharacterGetService", vec![id.clone(), Value::Int(1)], &empty, None),
-                ("structureSettings", "CharacterCheckService", vec![id.clone(), Value::Int(1)], &empty, None),
+                // Neither item is a structure. Check docking (setting 19) and market (service 5).
+                ("structureSettings", "CharacterHasSetting", vec![id.clone(), Value::Int(19)], &empty, Some(Value::Bool(false))),
+                ("structureSettings", "CharacterHasService", vec![id.clone(), Value::Int(5)], &empty, Some(Value::Bool(false))),
+                ("structureSettings", "CharacterGetServices", vec![id.clone()], &empty, Some(Value::Dict(vec![]))),
+                ("structureSettings", "CharacterGetService", vec![id.clone(), Value::Int(5)], &empty, Some(Value::None)),
+                ("structureSettings", "CharacterCheckService", vec![id.clone(), Value::Int(5)], &empty, None),
                 ("structureDeployment", "RenameStructure", vec![id.clone(), text.clone()], &empty, None),
                 ("structureDeployment", "Unanchor", vec![id.clone()], &empty, None),
                 ("structureDeployment", "CancelUnanchor", vec![id.clone()], &empty, None),
@@ -373,19 +408,30 @@ async fn closed_structure_dispatch_preserves_fixture_state() {
                 ("structureAssetSafety", "GetWrapNames", vec![items], &empty, Some(Value::Dict(vec![]))),
                 ("structureCynoBeaconMgr", "CmdBridgeToStructureBeacon", vec![id.clone(), system.clone()], &empty, None),
                 ("structureCynoBeaconMgr", "CmdGroupJumpToStructureBeacon", vec![id.clone(), system], &empty, None),
-                ("structureProfiles", "GetProfiles", vec![], &empty, Some(Value::list([]))),
-                ("structureProfiles", "CreateProfile", vec![text.clone(), text], &empty, None),
             ];
+            for bound in [false, true] {
+                let unknown = Call { request: None, service: "structureDeployment", method: "Unknown", args: &[], kwargs: &empty, bound, bind_params: None };
+                assert!(super::structures::dispatch(&mut client, &unknown).await.is_none());
+            }
             for (service, method, args, kwargs, expected) in cases {
                 let call = Call { request: None, service, method, args: &args, kwargs, bound: false, bind_params: None };
+                if service == "structureDeployment" {
+                    let bound = Call { bound: true, ..call };
+                    assert!(matches!(super::structures::dispatch(&mut client, &bound).await, Some(Err(CallError::User { .. }))));
+                }
                 match (dispatch(&mut client, &call).await, expected) {
                     (Ok(value), Some(expected)) => {
                         assert_eq!(value, expected, "{service}.{method}");
                         assert_eq!(marshal::loads(&marshal::dumps(&value)).unwrap(), expected);
                     }
                     (Err(CallError::User { msg, dict }), None) => {
-                        assert_eq!(msg, infinity_core::messages::MSG_CUSTOM_NOTIFY);
-                        assert_eq!(dict, vec![("notify".into(), Value::unicode(infinity_core::messages::structures::UNAVAILABLE))]);
+                        if service == "structureDeployment" || (service, method) == ("structureSettings", "CharacterCheckService") {
+                            assert!(!msg.is_empty());
+                            assert_ne!(dict, vec![("notify".into(), Value::unicode(infinity_core::messages::structures::UNAVAILABLE))]);
+                        } else {
+                            assert_eq!(msg, infinity_core::messages::MSG_CUSTOM_NOTIFY);
+                            assert_eq!(dict, vec![("notify".into(), Value::unicode(infinity_core::messages::structures::UNAVAILABLE))]);
+                        }
                         let wire = infinity_service::values::user_error(&msg, dict);
                         assert_eq!(marshal::loads(&marshal::dumps(&wire)).unwrap(), wire);
                     }
@@ -505,13 +551,10 @@ async fn starbase_boundary_dispatch_preserves_fixture_state() {
                 let args = if method == "GetControlTowers" { vec![] } else { vec![Value::Int(item)] };
                 let call = Call { request: None, service: "posMgr", method, args: &args, kwargs: &kwargs, bound: false, bind_params: None };
                 match dispatch(&mut client, &call).await {
-                    Ok(value) if method == "GetControlTowers" => {
-                        assert_eq!(value, Value::list([]));
-                        assert_eq!(marshal::loads(&marshal::dumps(&value)).unwrap(), value);
-                    }
-                    Err(CallError::User { msg, dict }) if method != "GetControlTowers" => {
+                    // Neither pilot has the corporation role required for tower management.
+                    Err(CallError::User { msg, dict }) => {
                         assert_eq!(msg, infinity_core::messages::MSG_CUSTOM_NOTIFY);
-                        assert_eq!(dict, vec![("notify".into(), Value::unicode(infinity_core::messages::structures::STARBASE_UNAVAILABLE))]);
+                        assert_eq!(dict, vec![("notify".into(), Value::unicode(infinity_core::messages::STRUCTURE_OPERATION_INVALID))]);
                         let wire = infinity_service::values::user_error(&msg, dict);
                         assert_eq!(marshal::loads(&marshal::dumps(&wire)).unwrap(), wire);
                     }

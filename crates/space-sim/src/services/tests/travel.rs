@@ -23,7 +23,6 @@ async fn travel_closed_dispatch_preserves_state() {
         for item in [own_item, foreign_item, -1] {
             for (service, method, args, text) in [
                 ("voidSpaceMgr", "VoidSpacePlayerJump", vec![Value::Int(item), Value::Int(i64::from(infinity_core::consts::TYPE_PLEX))], infinity_core::messages::void_space::UNAVAILABLE),
-                ("randomJumpMgr", "ActivateRandomJumpFilament", vec![Value::Int(item)], infinity_core::messages::random_jump::UNAVAILABLE),
                 ("starterShipcasterTravelMgr", "CanCharacterJump", vec![], infinity_core::messages::shipcaster::UNAVAILABLE),
                 ("amplificationMatrixSolarsystemMgr", "ActiveSkill", vec![Value::Int(1), Value::Int(item)], infinity_core::messages::AMPLIFICATION_MATRIX_UNAVAILABLE),
                 ("amplificationMatrixSolarsystemMgr", "InactiveSkill", vec![Value::Int(1), Value::Int(item)], infinity_core::messages::AMPLIFICATION_MATRIX_UNAVAILABLE),

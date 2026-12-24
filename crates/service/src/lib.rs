@@ -7,6 +7,8 @@ pub mod outbox;
 pub mod item_volume;
 pub mod sql_pattern;
 pub mod corporation;
+pub mod access_groups;
+pub mod structure_profiles;
 pub mod skills;
 pub mod facts;
 pub mod notifications;

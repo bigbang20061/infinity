@@ -39,6 +39,9 @@ impl PreparedDeployable {
         let (corp, alliance) = crate::services::crimewatch::law::ball_affiliation(&inputs.owner);
         self.ball.corp_id = corp;
         self.ball.alliance_id = alliance;
+        if !matches!(self.kind, PreparedKind::Can | PreparedKind::Secure) {
+            self.ball.set_war_faction_id(inputs.war_faction_id);
+        }
         self.law = Some(inputs);
         Ok(())
     }
@@ -155,6 +158,7 @@ impl System {
         let states = infinity_storage::dao::items::space_items::in_system(db, scope.system()).await?;
         if states.is_empty() { return Ok(Vec::new()); }
         let positioned = infinity_storage::dao::items::space_ships::unpiloted(db, scope.system()).await?;
+        let roots = infinity_storage::dao::items::loot_rights::positioned_roots(db, scope.system()).await?;
         let mut prepared = Vec::with_capacity(states.len());
         for state in states {
             let invalid = || anyhow::anyhow!("invalid cold deployable {}", state.item_id);
@@ -212,6 +216,9 @@ impl System {
             let seed = crate::services::combat::prepare_condition_with_fit(db, item.item_id, &fit.dogma).await.map_err(failure)?;
             let mut ball = Self::deployable_ball(item.item_id, item.type_id, item.owner_id, position.corporation_id, position.pos, &current, sde).map_err(failure)?;
             ball.health = seed.fractions();
+            if matches!(kind, PreparedKind::Can | PreparedKind::Secure) {
+                ball.set_war_faction_id(roots.iter().find(|root| root.item_id == item.item_id).and_then(|root| root.war_faction_id));
+            }
             let mut condition = seed.into_condition();
             if saved.phase == PHASE_REINFORCED && current.phase == PHASE_ACTIVE {
                 // The deadline passed while the system was cold: the shield was

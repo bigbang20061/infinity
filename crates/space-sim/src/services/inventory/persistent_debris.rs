@@ -79,6 +79,10 @@ async fn create_owned_drop(ex:&(impl infinity_storage::Executor+?Sized),sde:&inf
     }else{infinity_core::consts::TYPE_CARGO_CONTAINER};
     let root=creation::positioned(ex,type_id,rights.owner,source.system,position).await.map_err(db_err)?;
     loot_rights::insert(ex,root,&rights).await.map_err(db_err)?;
+    let faction=if infinity_service::corporation::is_player_corp(rights.owner) {
+        infinity_social::facwar::organizations::effective_faction_in(ex,rights.owner).await?
+    } else {infinity_social::facwar::membership::resolve_in(ex,rights.owner).await?.faction_id};
+    infinity_storage::dao::items::facwar::capture(ex,root,faction).await.map_err(db_err)?;
     for &(type_id,quantity) in amounts {if quantity>0 {transfers::insert(ex,i32::try_from(type_id).map_err(db_err)?,rights.owner,root,0,quantity).await.map_err(db_err)?;}}
     let deadline=now+lifetime*infinity_core::consts::FILETIME_SECOND;
     persistent_debris::insert(ex,&DebrisMeta{root,source_ship_id:if wreck{source.item}else{root},killmail_id:killmail,kind:if wreck{DebrisKind::Wreck}else{DebrisKind::ResidualCan},created_at:now,expires_at:deadline}).await.map_err(db_err)?;

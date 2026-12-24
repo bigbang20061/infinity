@@ -10,6 +10,8 @@
 //! `sde_native.spacecomponentsbytype`. A type with no `enforceCriminalFlag`
 //! component is `None`; a present component stores the two flags the client
 //! reads. Missing data is never invented as a flag.
+//! Effective militia belongs to resident law. Committed affiliation publication
+//! updates owned combat bodies, but never the birth identity of loot containers.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -55,6 +57,8 @@ pub(crate) enum OwnerKind {
 pub(crate) struct LawInputs {
     pub(crate) owner: OwnerKind,
     pub(crate) wars: Vec<WarInterval>,
+    /// Effective enrollment of the lawful owner, never racial affiliation.
+    pub(crate) war_faction_id: Option<i64>,
 }
 
 /// One character's confirmed security scalar, shared by every resident hull
@@ -266,9 +270,9 @@ impl crate::space::System {
             record.membership_generation == membership && matches!(&record.law, LawSlot::Current { .. }))
     }
     /// Borrow the confirmed owner facts; held or unavailable law cannot grant legal fire.
-    pub(crate) fn current_law_owner(&self, item: i64) -> Option<&OwnerKind> {
+    pub(crate) fn current_law_inputs(&self, item: i64) -> Option<&LawInputs> {
         match &self.actor_combat.get(&item)?.law {
-            LawSlot::Current { inputs, .. } => Some(&inputs.owner),
+            LawSlot::Current { inputs, .. } => Some(inputs),
             _ => None,
         }
     }
@@ -312,8 +316,12 @@ impl crate::space::System {
         let Some(record) = self.actor_combat.get_mut(&item) else { return false };
         if record.membership_generation != membership { return false; }
         let (corporation,alliance)=crate::services::crimewatch::law::ball_affiliation(&inputs.owner);
+        let faction = inputs.war_faction_id;
         let installed=record.law.install(token, inputs);
-        if installed {self.refresh_skyhook_affiliation(item,corporation,alliance);}
+        if installed {
+            self.refresh_skyhook_affiliation(item,corporation,alliance);
+            self.publish_law_faction(item, faction);
+        }
         installed
     }
 
@@ -321,7 +329,48 @@ impl crate::space::System {
     pub(crate) fn bind_cold_law(&mut self, item: i64, membership: u64, inputs: LawInputs) -> bool {
         let Some(record) = self.actor_combat.get_mut(&item) else { return false };
         if record.membership_generation != membership { return false; }
-        record.law.bind_cold(inputs)
+        let faction = inputs.war_faction_id;
+        let bound = record.law.bind_cold(inputs);
+        if bound { self.publish_law_faction(item, faction); }
+        bound
+    }
+
+    /// Apply an already committed enrollment session change to every resident
+    /// body of this character, including offline-owned drones and deployables.
+    pub(crate) fn refresh_character_war_faction(&mut self, character: i64, faction: Option<i64>) {
+        self.refresh_owner_war_faction(faction, |owner| matches!(owner, OwnerKind::Character { character: id, .. } if *id == character));
+    }
+
+    /// Organization publication also reaches offline members' resident bodies.
+    pub(crate) fn refresh_corporation_war_faction(&mut self, corporation: i64, faction: Option<i64>) {
+        self.refresh_owner_war_faction(faction, |owner| matches!(owner,
+            OwnerKind::Character { corporation: id, .. } | OwnerKind::PlayerCorporation { corporation: id, .. } if *id == corporation));
+    }
+
+    fn refresh_owner_war_faction(&mut self, faction: Option<i64>, matches: impl Fn(&OwnerKind) -> bool) {
+        let mut characters: Vec<_> = self.actor_combat.values().filter_map(|record| match &record.law {
+            LawSlot::Current { inputs, .. } if matches(&inputs.owner) && inputs.war_faction_id != faction => match &inputs.owner {
+                OwnerKind::Character { character, .. } => Some(*character),
+                _ => None,
+            },
+            _ => None,
+        }).collect();
+        characters.sort_unstable();
+        characters.dedup();
+        for character in characters { self.close_combat_character_boundary(character).expect("combat affiliation boundary invariant"); }
+        let mut changed = Vec::new();
+        for (item, record) in &mut self.actor_combat {
+            if let LawSlot::Current { generation, inputs } = &mut record.law {
+                if matches(&inputs.owner) && inputs.war_faction_id != faction {
+                    inputs.war_faction_id = faction;
+                    *generation = generation.saturating_add(1);
+                    changed.push(*item);
+                }
+            }
+        }
+        if changed.is_empty() { return; }
+        for item in changed { self.publish_law_faction(item, faction); }
+        self.rebind_combat_factions();
     }
 
     /// A transaction whose commit is unknown. The held record stops answering

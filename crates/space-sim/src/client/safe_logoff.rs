@@ -31,3 +31,6 @@ impl Client {
                     && session.system_id == Some(ticket.system) && session.station_id.is_none())
     }
 }
+
+#[cfg(all(test, feature = "tests-social", feature = "tests-effects"))]
+mod disconnect_fixture;

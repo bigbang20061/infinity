@@ -38,4 +38,4 @@ pub(crate) async fn dispatch(c: &mut crate::client::Client, call: &infinity_serv
 #[cfg(all(test,feature="tests-content"))]
 mod tests;
 #[cfg(all(test,feature="tests-services"))]
-mod route_tests;
+pub(super) mod route_tests;

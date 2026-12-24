@@ -10,6 +10,10 @@
 //! Incoming remote repair always evaluates the target's resident repair
 //! impedance once, including sources without a dogma resistance selector.
 //! Local and passive repair do not consume that incoming remote penalty.
+//! Faction-warfare hub hits hand their actual remaining hull to the occupation
+//! terminal before ordinary loss dispatch, preserving the durable hub identity.
+//! Customs hits use the actor reinforcement edge and a dedicated orbital loss
+//! transaction so personal cargo never enters a wreck or kill report.
 use infinity_core::time::{filetime_now};
 use super::*;
 use crate::services::effects::online::OnlineChanged;
@@ -19,6 +23,7 @@ pub(crate) mod area;
 pub(super) mod recovery;
 pub(super) mod reconciliation;
 mod deployables;
+mod customs;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DamageSource {
@@ -70,6 +75,7 @@ pub(crate) fn apply_damage_in_actor(
         if let Some(facts) = source.facts { s.finish_combat_attempt(&facts); }
         return Err(CallError::Internal(anyhow::anyhow!("non-finite combat target position")));
     }
+    if field_or_starbase_hit(s, target, raw, false, &source, force_loss) { return Ok(None); }
     let result = s.apply_damage(target, raw, source, force_loss);
     complete_in_actor(s, db, system, target, result)
 }
@@ -88,10 +94,20 @@ pub(crate) fn apply_flat_damage_in_actor(
         if let Some(facts) = source.facts { s.finish_combat_attempt(&facts); }
         return Err(CallError::Internal(anyhow::anyhow!("non-finite combat target position")));
     }
+    if field_or_starbase_hit(s, target, [amount, 0.0, 0.0, 0.0], true, &source, false) { return Ok(None); }
     let result = s.apply_flat_damage(target, amount, source);
     complete_in_actor(s, db, system, target, result)
 }
 
+fn field_or_starbase_hit(s: &mut crate::space::System, target: i64, raw: [f64; 4], flat: bool,
+    source: &DamageSource, force_loss: bool) -> bool {
+    let blocked = s.force_field_protected(target)
+        || source.attacker_ball_id.is_some_and(|id| s.force_field_protected(id))
+        || source.source_ship_id.is_some_and(|id| Some(id) != source.attacker_ball_id && s.force_field_protected(id));
+    if !blocked && !s.starbase_damage(target, raw, flat, source, force_loss) { return false; }
+    if let Some(facts) = source.facts { s.finish_combat_attempt(&facts); }
+    true
+}
 /// Shared completion of the two in-actor damage entries: `apply_damage` and
 /// `apply_flat_damage` finish the source attempt on every return, so the
 /// refusal mapping and outcome completion here never finish twice. A returned
@@ -157,9 +173,23 @@ pub(crate) fn complete_damage_outcome(
                 s.abort_safe_logoff(ship, reason);
             }
         }
+        // A failed occupation commit may leave an already-zero hull live.
+        // Its next admitted hit still reaches the hub terminal without a wreck.
+        if s.facwar_damage_allowed(target, None).is_some() {
+            if let Some((max, damage)) = s.combat_health_scalars(target) {
+                if max[2] > 0.0 {
+                    let faction = outcome.source.facts.filter(|facts| facts.actual_actor_character.is_some())
+                        .and_then(|facts| facts.context.faction_id);
+                    if s.facwar_hub_hit(target, faction, ((max[2] - damage[2]) / max[2]).clamp(0.0, 1.0)) {
+                        return Ok((result, None));
+                    }
+                }
+            }
+        }
         if outcome.dealt > 0.0 && !outcome.lethal {
             s.skyhook_hit(target, outcome.old, outcome.new, s.combat_observed_time(), &outcome.source);
             s.mercenary_den_hit(target, outcome.new, s.combat_observed_time(), &outcome.source);
+            s.customs_hit(target, outcome.old, outcome.new, s.combat_observed_time());
         }
         if let Some(batch) = outcome.member_loss.clone() {
             let Some(world) = s.combat_world() else {
@@ -194,10 +224,13 @@ pub(crate) fn complete_damage_outcome(
             let deployable = s.deployable(target).is_some();
             let skyhook = s.skyhook_parent(target) == Some(target);
             let mercenary_den = s.mercenary_den(target).is_some();
+            let orbital = s.is_customs(target);
             let db = db.clone();
             let new = outcome.new;
             if !s.try_defer(async move {
-                let result = if skyhook {
+                let result = if orbital {
+                    customs::settle_loss(db, world, system, plan).await
+                } else if skyhook {
                     crate::services::skyhooks::combat::settle_loss(db, world, system, plan).await
                 } else if mercenary_den {
                     crate::services::mercenary_dens::combat::settle_loss(db, world, system, plan).await
@@ -594,7 +627,14 @@ pub(crate) async fn reconcile_pending_loss(
     db: Db, world: Arc<World>, system: i64, ship: i64,
     snapshot: Arc<crate::space::combat::FirstLethalSnapshot>,
 ) {
-    if world.with(system,move |s|s.mercenary_den(ship).is_some()).await.unwrap_or(false) {
+    let Some((orbital, den)) = world.with(system, move |s| (s.is_customs(ship), s.mercenary_den(ship).is_some())).await else { return };
+    if orbital {
+        if let Err(error) = customs::settle_loss(db, world, system, snapshot).await {
+            tracing::warn!(ship, ?error, "pending customs loss failed");
+        }
+        return;
+    }
+    if den {
         if let Err(error)=crate::services::mercenary_dens::combat::settle_loss(db,world.clone(),system,snapshot.clone()).await {
             tracing::warn!(ship,?error,"pending mercenary den loss failed");
             release_loss(&world,system,&snapshot).await;
@@ -708,4 +748,4 @@ pub(crate) async fn repair_target(
     Ok(())
 }
 
-#[cfg(all(test, feature = "tests-combat"))] mod tests;
+#[cfg(all(test, feature = "tests-combat"))] pub(in crate::services) mod tests;

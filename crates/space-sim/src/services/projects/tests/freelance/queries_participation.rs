@@ -77,7 +77,7 @@ async fn real_freelance_queries_definitions_discovery_and_participation_capture(
         nested(&mut outdated.request,"configuration",|configuration|{let mut value=super::configuration("MineOre");nested(&mut value,"version",|version|put(version,"major",P::U32(2)));*configuration=value;});
         let stale_configuration=outdated.request.get_field_by_name("configuration").unwrap();outdated.client["kwargs"]["project_draft"]["$draft"]["contribution_method_configuration"]=json!({"$configuration_hex":hex(&stale_configuration.as_message().unwrap().encode_to_vec())});
         let mut payload=response(&outdated.request);nested(&mut payload,"outdated_contribution_methods",|_|{});outdated.response=Some(payload);outdated.client["result"]=json!({"exception":"OutdatedMethodError"});operations.push(outdated);
-        for (index,method) in ["Manual","CaptureFWComplex","DefendFWComplex"].iter().enumerate(){
+        for (index,method) in ["Manual"].iter().enumerate(){
             let mut disabled=project(&scene,0x58+u8::try_from(index).unwrap(),method,at);disabled.configuration=super::configuration(method);
             let mut operation=disabled.create(&scene,&format!("unpublished-{method}"));operation.allocation=None;operation.notices.clear();operation.status=501;operation.status_message="ContributionMethodUnavailable".into();
             let mut payload=response(&operation.request);put(&mut payload,"unspecified_error",P::Bool(true));operation.response=Some(payload);operation.client["result"]=json!({"exception":"GenericProjectError"});operations.push(operation);

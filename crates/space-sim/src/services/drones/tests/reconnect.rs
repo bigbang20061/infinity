@@ -38,8 +38,9 @@ async fn reconnect_restores_control_after_loss() -> Result<()> {
             let ty = drone_type(&f);
             super::fixture::train_drone(&f.db, &f.sde, &f.world, f.owner, ty).await;
             prepare_ship(&f, ty).await?;
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, mut ordinary) = tokio::sync::mpsc::unbounded_channel();
             f.world.register_pilot(f.owner, tx);
+            let mut rx = f.observe_scene().await;
             crate::services::effects::tests::fixture::gm_value(&mut f.client, f.ship, ATTR_CAPACITY, 1_000_000.0).await;
             let id = launch_one(&mut f, ty).await?;
             let (system, ship, owner) = (f.system, f.ship, f.owner);
@@ -55,12 +56,16 @@ async fn reconnect_restores_control_after_loss() -> Result<()> {
             let generation = f.world.with(system, move |s| s.drone(id).unwrap().order_generation()).await.context("system stopped")?;
             f.world.with(system, move |s| s.drone_controller_lost(ship)).await.context("system stopped")?;
             let mut deleted = false;
-            while let Ok((event, args)) = rx.try_recv() {
+            while let Ok(delivery) = rx.try_recv() {
+                let crate::space::SceneDelivery::Notify { event, args } = delivery else { continue };
                 ensure!(event != "OnDroneControlLost", "duplicate direct loss event");
                 if event == "OnDroneStateChange" && args.get(1) == Some(&Value::None) && args.get(2) == Some(&Value::None) {
                     ensure!(args.first().and_then(Value::as_int) == Some(id) && args.get(3) == Some(&Value::Int(0)), "unexpected deletion row {args:?}");
                     deleted = true;
                 }
+            }
+            while let Ok((event, _)) = ordinary.try_recv() {
+                ensure!(!matches!(event.as_str(), "OnDroneControlLost" | "OnDroneStateChange" | "OnDroneActivityChange"), "unordered drone event {event}");
             }
             let stale = f.world.with(system, move |s| s.with_combat_fit(id, |fit, _, _| fit.dogma.value(Key::Ship, ATTR_CAPACITY)))
                 .await.context("system stopped")?.context("drone fit missing")?;
@@ -74,6 +79,17 @@ async fn reconnect_restores_control_after_loss() -> Result<()> {
             ensure!(deleted, "loss sent no deletion projection");
             let reconnect = f.call("entity", "CmdReconnectToDrones", &[Value::list([Value::Int(id)])]).await.map_err(|e| anyhow!("reconnect: {e:?}"))?;
             ensure!(reconnect == Value::Dict(vec![]), "reconnect refused: {reconnect:?}");
+            let mut rebound = Vec::new();
+            while let Ok(delivery) = rx.try_recv() {
+                if let crate::space::SceneDelivery::Notify { event, args } = delivery {
+                    ensure!(event != "OnDroneControlLost", "duplicate direct loss event");
+                    if matches!(event, "OnDroneStateChange" | "OnDroneActivityChange") { rebound.push((event, args)); }
+                }
+            }
+            ensure!(rebound == vec![
+                ("OnDroneStateChange", crate::services::effects::notify::drone_state(id, Some(owner), Some(ship), DRONE_STATE_IDLE, ty, Some(owner), None)),
+                ("OnDroneActivityChange", crate::services::effects::notify::drone_activity(id, None, None)),
+            ], "reconnect scene rows changed or arrived out of order: {rebound:?}");
             let (controller, controller_owner, order, target, generation_now) = f.world.with(system, move |s| {
                 let view = s.drone(id).unwrap();
                 (view.controller(), view.controller_owner(), view.order(), view.target(), view.order_generation())

@@ -4,7 +4,8 @@
 //! `eve/client/script/ui/shared/mapView/filters/mapFilterJobs24Hours.py`.
 //! Reads map telemetry, committed sovereignty and `game.industry_jobs` through DAOs.
 //! Industry counts include all owners and retained cancelled/delivered jobs.
-//! Topology, cynos and faction warfare history are not supported here.
+//! Live corporation, agent and permitted cynosural overlays use existing World state.
+//! Topology and faction warfare history are not supported here.
 use infinity_core::{consts::{FILETIME_DAY, FILETIME_HOUR}, messages};
 use {crate::client::Client, infinity_storage::dao::map_telemetry::{self as dao, History, HistoryStat, Visit}};
 use infinity_core::time::filetime_now;
@@ -57,7 +58,10 @@ pub(super) fn selected(character: Option<i64>) -> Result<i64, CallError> {
 }
 
 pub(super) async fn dispatch(c: &mut Client, call: &Call<'_>) -> Option<CallResult> {
-    if call.service != "map" || !matches!(call.method, "GetHistory" | "GetIndustryJobsOverLast24Hours" | "GetSolarSystemVisits" | "GetCurrentSovData" | "GetRecentSovActivity") { return None; }
+    if call.service == "map" && matches!(call.method, "GetMyExtraMapInfo" | "GetMyExtraMapInfoAgents" | "GetBeaconCount") {
+        return Some(super::live::read(c, call).await);
+    }
+    if call.service != "map" || !matches!(call.method, "GetHistory" | "GetIndustryJobsOverLast24Hours" | "GetSolarSystemVisits" | "GetCurrentSovData" | "GetRecentSovActivity" | "GetTriglavianMinorVictorySystems") { return None; }
     Some(handle(c, call).await)
 }
 
@@ -67,6 +71,11 @@ async fn handle(c: &Client, call: &Call<'_>) -> CallResult {
         selected(c.session.int("charid"))?;
     }
     match call.method {
+        "GetTriglavianMinorVictorySystems" => {
+            let systems = c.sde.random_jump.pool(infinity_sde::random_jump::MINOR_VICTORY)
+                .ok_or_else(|| anyhow::anyhow!("validated random-jump minor victory pool missing"))?;
+            Ok(Value::list(systems.iter().copied().map(Value::Int)))
+        }
         "GetCurrentSovData" => {
             if !empty_kwargs(call.kwargs) { return Err(invalid()); }
             let [Value::Int(location_id)] = call.args else { return Err(invalid()); };

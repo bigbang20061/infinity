@@ -65,6 +65,7 @@ pub(in crate::services::inventory) async fn move_items(
             lineages.insert(id, infinity_storage::dao::items::deliveries::ancestry(db, id).await.map_err(db_err)?);
         }
     }
+    reject_facilities(sde, lineages.values().flatten().map(|row| row.type_id))?;
     let mut fitting = items.iter().chain(transient.iter().map(|npc| &npc.item))
         .any(|item| classify_move_flag(item.category_id, destination_flag).1);
     for item in &items {
@@ -273,6 +274,11 @@ async fn execute(
                 preparation.refund().revalidate(tx, &sde, &locks).await?;
             }
             let audience = audience.resolve(tx, &sde).await?;
+            let destination_path = lineages.get(&location).map(Vec::as_slice).unwrap_or_default();
+            super::super::reject_orbital_move(0, &[], destination_path)?;
+            if destination_path.iter().any(|row| row.type_id == infinity_sde::planetary::TYPE_LAUNCH_CONTAINER) {
+                return Err(npc_loot::denied());
+            }
             let mut moves = Vec::with_capacity(items.len());
             for item in items {
                 if Some(item.item_id) == identity_op.ship_id && matches!(container, Container::Item(_)) {
@@ -282,6 +288,8 @@ async fn execute(
                     super::super::secure::check_open(tx, &sde, item.item_id, item.owner_id, char_id, secure_session).await?;
                 }
                 let rows = &lineages[&item.location_id];
+                super::super::reject_orbital_move(item.type_id, rows, &[])?;
+                crate::space::planetary_launch::check_move(tx, item.type_id, rows, &[], char_id, identity_op.system_id).await?;
                 let root = rows.iter().find(|row| debris.contains_key(&row.item_id)).map_or(item.location_id, |row| row.item_id);
                 let movement = authorize_move(tx, &sde, &identity_op, &reach, item, source, &container, Some(flag), true, orgs.get(&root).copied()).await?.ok_or_else(npc_loot::denied)?;
                 if movement.0.location != location || movement.0.flag != flag { return Err(npc_loot::denied()); }
@@ -339,6 +347,12 @@ async fn execute(
             let mut empty_changes = Vec::new();
             for (root, system, before) in empty_before {
                 if let Some(row) = infinity_storage::dao::items::loot_rights::root(tx, root).await.map_err(db_err)? {
+                    if row.type_id == infinity_sde::planetary::TYPE_LAUNCH_CONTAINER {
+                        if row.empty && crate::space::planetary_launch::collect(tx, outbox, root, char_id, system).await? {
+                            outbox.operation(MoveEffect::LaunchCollected { system, root });
+                        }
+                        continue;
+                    }
                     if row.empty != before { outbox.operation(MoveEffect::DebrisEmpty { system, root, empty: row.empty }); }
                     if let Some(token) = reach.depot_can(root) { if row.empty != before { empty_changes.push((root, row.empty, token)); } }
                 }

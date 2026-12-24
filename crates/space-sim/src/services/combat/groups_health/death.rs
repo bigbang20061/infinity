@@ -7,6 +7,9 @@
 //! finalization, then releases before map statistics, bounty, wreck and loot processing.
 //! Required exploration kills retain positive-damage contributors in that same
 //! transaction, before actor destruction can run a site-clear callback.
+//! Kill qualification combines the frozen victim and admitted source origins.
+//! Committed natural militia defender losses update their actor-owned dead slots
+//! before group removal; only their FW callback unblocks capture, not site rewards.
 use super::*;
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use crate::db::outbox::SourceKey;
@@ -47,11 +50,14 @@ fn death_key(snapshot: &FirstLethalSnapshot) -> SourceKey {
 fn death_event(snapshot: &FirstLethalSnapshot, system: i64, bounty: f64) -> Result<GameEvent, CallError> {
     let killer = snapshot.source.facts.and_then(|source| source.controller_entity());
     let killer_id = killer.and_then(|entity| entity.character_id);
+    let mut context = snapshot.source.facts.map_or(snapshot.victim_context, |source| source.context);
+    context.origin = context.origin.combine(snapshot.victim_context.origin);
+    if let Some(origin) = snapshot.source.force_origin { context.origin = context.origin.combine(origin); }
     Ok(GameEvent::NpcDestroyed { death_id: death_key(snapshot).as_str().to_owned(),
         spawn_generation: snapshot.generation, npc: snapshot.victim, system_id: system,
         killer_id, killer, occurred_at: snapshot.lethal_at,
         base_bounty: BinaryAmount::from_f64(bounty).map_err(CallError::Internal)?,
-        static_version: None, context: snapshot.source.facts.map_or(snapshot.victim_context, |source| source.context) })
+        static_version: None, context })
 }
 
 async fn release(world: &World, system: i64, snapshot: &FirstLethalSnapshot) {
@@ -69,7 +75,10 @@ async fn finalize(world: &World, system: i64, snapshot: &FirstLethalSnapshot, co
         if let Some(frame) = &context.frame { frame.acknowledge(s, &written); }
         if s.combat_phase(item) != Some(crate::space::combat::CombatPhase::Dying { token })
             || s.combat_membership_generation(item) != Some(generation) { return false; }
-        if natural { crate::services::exploration::dungeons::npc_killed(item); }
+        if natural {
+            crate::services::exploration::dungeons::npc_killed(item);
+            s.facwar_npc_killed(item);
+        }
         if let Some(object) = abyssal { crate::space::abyssal::accepted_death(s, object); }
         s.destroy_ball(item);
         s.finalize_dying(item, token, generation);
@@ -313,6 +322,7 @@ async fn persist_activity_wreck(ex: &(impl infinity_storage::Executor + ?Sized),
     use infinity_storage::dao::items::{creation, transfers, loot_rights, persistent_debris::{self, DebrisMeta, DebrisKind}};
     let root = creation::positioned(ex, draft.wreck_type, draft.owner, system, draft.pos).await.map_err(db_err)?;
     loot_rights::insert(ex, root, &draft.rights).await.map_err(db_err)?;
+    infinity_storage::dao::items::facwar::capture(ex, root, draft.war_faction_id).await.map_err(db_err)?;
     for &(kind, quantity) in &draft.loot {
         transfers::insert(ex, kind, draft.owner, root, infinity_core::consts::FLAG_CARGO, quantity).await.map_err(db_err)?;
     }

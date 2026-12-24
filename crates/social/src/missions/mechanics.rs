@@ -7,8 +7,10 @@
 //! Basic mission rewards and placement are operator policy, not a client-provided generator;
 //! complete live-server mission layouts and mechanics are not reproduced.
 //! Committed mission offers, completions and reward wallet changes queue authoritative events.
-//! Completion snapshots the issuing agent; only a final epic step emits an arc
-//! completion, retaining the arc's own optional faction from the startup projection.
+//! Completion snapshots the issuing agent, acceptance occurrence and actual delivery
+//! hull inside settlement; unknown archived provenance stays unknown. Session QA,
+//! persistent account QA and GM objective intervention cannot become natural facts.
+//! Only a final epic step emits an arc completion, retaining the arc's own faction.
 //! Every mission ending (completion, decline or quit) journals its standing
 //! change inside the same transaction as the mission row and arc state through the
 //! shared `crate::standings::mutation` writer, so standing value, history row,
@@ -90,9 +92,11 @@ use infinity_core::consts::dogma::ATTR_SKILL_LEVEL;
 const ATTR_MISSION_PAY_FACTOR: i32 = 355;
 /// NPC division (client npccorporationdivisions) selects the Connections skill (SDE
 /// invTypes) whose effective level adds one tenth of the base LP per level.
-const DIVISION_LP_SKILL: [(i64, i32); 3] = [(22, 3894), (23, 3893), (24, 3895)];
+const DIVISION_LP_SKILL: [(i64, i32); 3] = [(22, 3894), (23, 3893), (SECURITY_DIVISION, 3895)];
 /// The whole-LP divisor: base LP times (DIVISOR + level) over DIVISOR.
 const LP_LEVEL_DIVISOR: i128 = 10;
+/// SDE npc corporation division: Security.
+const SECURITY_DIVISION: i64 = 24;
 
 /// One integer gross quote frozen into an offer: ISK by the effective negotiation
 /// pay factor (floored once, exact integers when the factor is one), LP by the
@@ -321,7 +325,7 @@ pub async fn has_goods(db: &(impl Executor + ?Sized), sde: &Sde, identity: Ident
 /// Close a mission: take delivered goods, pay its rewards (ISK, LP-less items into the
 /// hangar at `agent`'s station) and, for an arc step, unlock what follows (`choice`: the
 /// branch an agent interaction picked).
-pub async fn finish<O, G, GFut, D, DFut>(db: &impl TransactionContext<O>, sde: &Arc<Sde>, identity: Identity, m: &Mission, agent: &Agent, issuer: &Agent, choice: Option<usize>, gain: G, dispatch: D) -> Result<(), CallError>
+pub async fn finish<O, G, GFut, D, DFut>(db: &impl TransactionContext<O>, sde: &Arc<Sde>, identity: Identity, m: &Mission, agent: &Agent, issuer: &Agent, choice: Option<usize>, session_origin: infinity_service::facts::FactOrigin, gain: G, dispatch: D) -> Result<(), CallError>
 where O: Default + MissionEvents + MissionInventory + WalletEvents + LoyaltyRewards<Mutation = standings::LoyaltyMutation> + OperationSink<()>,
     G: FnOnce(i64) -> GFut + Send, GFut: Future<Output = Result<f64, CallError>> + Send,
     D: FnOnce((), O) -> DFut + Send, DFut: Future<Output = Result<(), CallError>> + Send {
@@ -363,6 +367,9 @@ where O: Default + MissionEvents + MissionInventory + WalletEvents + LoyaltyRewa
         agent_level: i32::try_from(issuer.level).map_err(|error| CallError::Internal(error.into()))?,
         agent_faction: issuer.faction_id,
         occurred_at: stamp,
+        accepted_at: if offered_interaction { Some(stamp) } else { m.accepted_at },
+        context: None,
+        is_security: Some(issuer.division_id == SECURITY_DIVISION),
     };
     // The positive standing gain is quoted once from the pilot's current skills and
     // boosters, before the market lock; only the scalar crosses into the transaction.
@@ -418,7 +425,21 @@ where O: Default + MissionEvents + MissionInventory + WalletEvents + LoyaltyRewa
                 if offered_interaction {
                     outbox.mission_accepted(me, mission_agent, mission_id);
                 }
-                if infinity_storage::dao::missions::remove_observed(tx, me, mission_agent, mission_id, STATE_ACCEPTED).await.map_err(db_err)? == 0 {
+                let source = infinity_storage::dao::missions::completion_source(tx, me, mission_agent, mission_id, completion_details.accepted_at).await.map_err(db_err)?
+                    .ok_or_else(|| infinity_service::call::notify_error(messages::MISSION_DELIVER_TO_STATION_HANGAR))?;
+                let mut completion_details = completion_details;
+                completion_details.accepted_at = source.accepted_at;
+                let origin = source.origin.as_deref().map(str::parse::<infinity_service::facts::FactOrigin>)
+                    .transpose().map_err(|error| CallError::Internal(anyhow::anyhow!(error)))?;
+                let origin = origin.map(|origin| if source.role & infinity_core::consts::ROLE_QA != 0 {
+                    origin.combine(infinity_service::facts::FactOrigin::Qa)
+                } else { origin });
+                completion_details.context = origin.map(|origin| infinity_service::facts::FactContext {
+                    corporation_id: Some(source.corporation_id), alliance_id: None, faction_id: None,
+                    ship_id: source.ship_id, ship_type_id: source.ship_type_id,
+                    system_id: source.system_id, station_id: source.station_id, origin: origin.combine(session_origin),
+                });
+                if infinity_storage::dao::missions::remove_observed(tx, me, mission_agent, mission_id, STATE_ACCEPTED, source.accepted_at).await.map_err(db_err)? == 0 {
                     return Err(infinity_service::call::notify_error(messages::MISSION_DELIVER_TO_STATION_HANGAR));
                 }
                 outbox.operation(());
@@ -497,6 +518,7 @@ pub async fn end_mission<O, D, DFut>(db: &impl TransactionContext<O>, sde: &Sde,
 where O: Default + Notifications + OperationSink<()>, D: FnOnce((), O) -> DFut + Send, DFut: Future<Output = Result<(), CallError>> + Send {
     let (agent_id, corp) = (agent.id, agent.corp_id);
     let (mission_id, state) = (mission.mission_id, mission.state);
+    let accepted_at = mission.accepted_at;
     let name_id = (mission.name_id != 0).then_some(mission.name_id);
     let stamp = filetime_now();
     // A quit arc step can be taken up again (its fail mission, usually itself);
@@ -506,7 +528,7 @@ where O: Default + Notifications + OperationSink<()>, D: FnOnce((), O) -> DFut +
         move |tx, outbox: &mut O| {
             Box::pin(async move {
                 standings::mutation::mission_declined(tx, outbox, me, agent_id, corp, name_id, quit, stamp).await?;
-                if infinity_storage::dao::missions::remove_observed(tx, me, agent_id, mission_id, state).await.map_err(db_err)? == 0 {
+                if infinity_storage::dao::missions::remove_observed(tx, me, agent_id, mission_id, state, accepted_at).await.map_err(db_err)? == 0 {
                     return Err(infinity_service::call::notify_error(messages::MISSION_DELIVER_TO_STATION_HANGAR));
                 }
                 if let Some((arc, retry)) = arc {

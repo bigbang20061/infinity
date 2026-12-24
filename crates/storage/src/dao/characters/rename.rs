@@ -36,6 +36,11 @@ pub async fn rename(ex: &(impl Executor + ?Sized), character: i64, user: i64, na
     Ok(ex.query_opt("UPDATE game.characters SET name = $3, rename_chances = rename_chances - 1 WHERE character_id = $1 AND user_id = $2 AND NOT deleted AND rename_chances > 0 RETURNING name, gender_id, bloodline_id, rename_chances::bigint AS rename_chances", &[&character, &user, &name]).await?.as_ref().map(Renamed::from_row))
 }
 
+/// Inventory payment is authorized and consumed by the caller, not a GM grant.
+pub async fn rename_by_card(ex: &(impl Executor + ?Sized), character: i64, user: i64, name: &str) -> Result<Option<Renamed>, Error> {
+    Ok(ex.query_opt("UPDATE game.characters SET name = $3 WHERE character_id = $1 AND user_id = $2 AND NOT deleted RETURNING name, gender_id, bloodline_id, rename_chances::bigint AS rename_chances", &[&character, &user, &name]).await?.as_ref().map(Renamed::from_row))
+}
+
 pub async fn grant(ex: &(impl Executor + ?Sized), character: i64) -> Result<Option<i64>, Error> {
     Ok(ex.query_opt("UPDATE game.characters SET rename_chances = rename_chances + 1 WHERE character_id = $1 AND NOT deleted AND rename_chances < $2 RETURNING rename_chances::bigint AS rename_chances", &[&character, &i32::MAX]).await?.map(|row| row.get("rename_chances")))
 }

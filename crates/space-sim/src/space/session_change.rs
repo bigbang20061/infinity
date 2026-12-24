@@ -33,6 +33,7 @@ pub(super) struct PublishedAffiliation {
     pub(super) corporation_id: Option<i64>,
     pub(super) corp_account_key: Option<i32>,
     pub(super) alliance_id: Option<i64>,
+    pub(super) faction_id: Option<i64>,
     pub(super) corporation_role: i64,
 }
 
@@ -63,6 +64,7 @@ impl Pilots {
                 next.corporation_id = affiliation.corporation_id;
                 next.corp_account_key = affiliation.corp_account_key;
                 next.alliance_id = affiliation.alliance_id;
+                next.faction_id = affiliation.faction_id;
                 next.corporation_role = affiliation.corporation_role;
             }
         }
@@ -85,12 +87,13 @@ impl Pilots {
                 let pairs = infinity_core::session::decode_pairs(&args);
                 if let Some(live) = entry.session.as_mut().filter(|live| live.character_id == char_id) {
                     live.apply_updates(pairs.iter().map(|(key, value)| (key.as_str(), value)));
-                    if pairs.iter().any(|(key, _)| matches!(key.as_str(), "corpid" | "allianceid" | "corprole" | "corpAccountKey")) {
+                    if pairs.iter().any(|(key, _)| matches!(key.as_str(), "corpid" | "allianceid" | "warfactionid" | "corprole" | "corpAccountKey")) {
                         entry.affiliation = Some(session_change::PublishedAffiliation {
                             session_id: live.session_id,
                             corporation_id: live.corporation_id,
                             corp_account_key: live.corp_account_key,
                             alliance_id: live.alliance_id,
+                            faction_id: live.faction_id,
                             corporation_role: live.corporation_role,
                         });
                     }

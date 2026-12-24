@@ -123,3 +123,33 @@ async fn alpha_injector_malformed_sde_case_requires_external_fixture() {
     assert!(c.sde.types.attribute(alpha_injections::TYPE_ID, CONTAINED_POINTS_ATTRIBUTE).is_some(), "malformed-SDE source unavailable in repository test database");
     cleanup(&db, f).await;
 }
+
+#[tokio::test]
+#[ignore = "requires INFINITY_TEST_DATABASE_URL pointing to an initialized dedicated test database with SDE"]
+async fn alpha_injector_client_balance_refusal_does_not_claim_daily_cooldown() {
+    let (db, f, mut c, _, item) = alpha_fixture().await;
+    let scenario = crate::tests::catch_scenario(async {
+        let limit = i64::from(i32::MAX);
+        let amount = c.sde.types.attribute(alpha_injections::TYPE_ID, CONTAINED_POINTS_ATTRIBUTE).unwrap() as i64;
+        for balance in [limit - amount + 1, limit + 1] {
+            db.execute("UPDATE game.characters SET free_skill_points=$2 WHERE character_id=$1", &[&f.character, &balance]).await.unwrap();
+            let before = fixture::skill_fingerprint(&db, f.character).await.unwrap();
+            for method in ["CheckInjectionConstraints", "InjectSkillpoints"] {
+                super::client_bounds::assert_limit(
+                    super::client_bounds::rpc(&mut c, method, &[Value::Int(item), Value::Int(1)]).await,
+                    alpha_injections::TYPE_ID, limit);
+                assert_eq!(fixture::skill_fingerprint(&db, f.character).await.unwrap(), before);
+                assert_eq!(infinity_storage::dao::skills::alpha_injections::next(&db, f.character).await.unwrap(), 0);
+            }
+        }
+        db.execute("UPDATE game.characters SET free_skill_points=$2 WHERE character_id=$1", &[&f.character, &(limit - amount)]).await.unwrap();
+        super::client_bounds::rpc(&mut c, "CheckInjectionConstraints", &[Value::Int(item), Value::Int(1)]).await.unwrap();
+        assert_eq!(infinity_storage::dao::skills::alpha_injections::next(&db, f.character).await.unwrap(), 0);
+        super::client_bounds::rpc(&mut c, "InjectSkillpoints", &[Value::Int(item), Value::Int(1)]).await.unwrap();
+        assert_eq!(infinity_storage::dao::characters::attributes::free_points(&db, f.character).await.unwrap(), limit);
+        assert!(infinity_storage::dao::skills::alpha_injections::next(&db, f.character).await.unwrap() > filetime_now());
+        assert!(infinity_storage::dao::items::inventory::type_id(&db, item).await.unwrap().is_none());
+    }).await;
+    cleanup(&db, f).await;
+    if let Err(panic) = scenario { std::panic::resume_unwind(panic); }
+}

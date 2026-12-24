@@ -20,7 +20,9 @@ pub(in crate::lua) fn register(lua: &Lua, register: &Table, definitions: Arc<Mut
         let fields = script == "fields_deployables" && namespace == fields_deployables::NAMESPACE && string(&spec, "state_schema")? == "fields_deployables_v1";
         let killmarks = script == "auto_killmarks" && namespace == killmarks::NAMESPACE && string(&spec, "state_schema")? == "auto_killmarks_v1";
         let panic = script == "industrial_invulnerability" && namespace == industrial_invulnerability::NAMESPACE && string(&spec, "state_schema")? == "industrial_invulnerability_v1";
-        let adaption = script == "ship_adaption_mgr" && namespace == "ship_adaption" && string(&spec, "state_schema")? == "ship_adaption_chip_v1";
+        let adaption = script == "ship_adaption_mgr" && namespace == "ship_adaption"
+            && version.parse::<u32>().is_ok_and(|version| version >= 3)
+            && string(&spec, "state_schema")? == "ship_adaption_nodes_v1";
         let daily = script == "daily_goals" && namespace == "daily_goals" && string(&spec, "state_schema")? == "daily_goals_v1";
         let projects = script == "corporation_projects" && namespace == corporation_projects::NAMESPACE && string(&spec, "state_schema")? == "corporation_projects_v1";
         let freelance = script == "freelance_projects" && namespace == freelance_projects::NAMESPACE && string(&spec, "state_schema")? == "freelance_projects_v1";
@@ -32,18 +34,21 @@ pub(in crate::lua) fn register(lua: &Lua, register: &Table, definitions: Arc<Mut
         let standings = script == "alliance_governance" && namespace == corporation_standings::NAMESPACE && string(&spec, "state_schema")? == "corporation_standings_v1";
         let dungeons = script == "exploration_dungeons" && namespace == exploration_dungeons::NAMESPACE && string(&spec, "state_schema")? == "exploration_dungeons_v1";
         let skyhooks = script == "skyhooks" && namespace == skyhooks::NAMESPACE && string(&spec, "state_schema")? == "skyhooks_v1";
+        let ess = script == "ess" && namespace == ess::NAMESPACE && string(&spec, "state_schema")? == "ess_v1";
+        let planets = script == "planetary" && namespace == planetary::NAMESPACE && string(&spec, "state_schema")? == "planetary_v1";
+        let complexes = script == "fw_complexes" && namespace == fw_complexes::NAMESPACE && string(&spec, "state_schema")? == "fw_complexes_v1";
         let resources = script == "sov_resources" && namespace == sov_infrastructure::NAMESPACE && string(&spec, "state_schema")? == "sov_infrastructure_v1";
         let workforce = script == "workforce" && namespace == workforce::NAMESPACE && string(&spec, "state_schema")? == "workforce_v1";
         let upgrades = script == "sov_upgrades" && namespace == sov_upgrades::NAMESPACE && string(&spec, "state_schema")? == "sov_upgrades_v1";
         let dens = script == "mercenary_dens" && namespace == mercenary_dens::NAMESPACE && string(&spec, "state_schema")? == "mercenary_dens_v1";
         let activities = script == "mercenary_activities" && namespace == mercenary_activities::NAMESPACE && string(&spec, "state_schema")? == "mercenary_activities_v1";
         let abyss = script == "abyssal" && namespace == abyssal::NAMESPACE && string(&spec, "state_schema")? == "abyssal_v1";
-        if !(abyss || sovereignty || adaption || daily || projects || freelance || indices || fields || killmarks || bays || panic || loss || fighters || organizations || standings || dungeons || resources || skyhooks || workforce || upgrades || dens || activities) || !matches!(spec.get::<Value>("schema_version")?, Value::Integer(1)) || version.is_empty() {
+        if !(ess || planets || complexes || abyss || sovereignty || adaption || daily || projects || freelance || indices || fields || killmarks || bays || panic || loss || fighters || organizations || standings || dungeons || resources || skyhooks || workforce || upgrades || dens || activities) || !matches!(spec.get::<Value>("schema_version")?, Value::Integer(1)) || version.is_empty() {
             return Err(mlua::Error::runtime("unsupported content identity or schema"));
         }
         if !empty(spec.get("progress_rules")?)? { return Err(mlua::Error::runtime("content progress rules must be empty")); }
         let datasets: Table = spec.get("datasets")?;
-        if abyss || sovereignty || daily || projects || freelance || fields || killmarks || bays || panic || loss || organizations || standings || dungeons || resources || skyhooks || workforce || upgrades || dens || activities {
+        if ess || planets || complexes || abyss || sovereignty || daily || projects || freelance || fields || killmarks || bays || panic || loss || organizations || standings || dungeons || resources || skyhooks || workforce || upgrades || dens || activities {
             if !empty(datasets)? { return Err(mlua::Error::runtime("authored content datasets must be empty")); }
         } else if indices || fighters {
             let mut names = Vec::new();
@@ -68,7 +73,7 @@ pub(in crate::lua) fn register(lua: &Lua, register: &Table, definitions: Arc<Mut
             if count != bundle::FAMILIES.len() || !bundle::FAMILIES.iter().all(|name| names.contains(*name)) { return Err(mlua::Error::runtime("missing content dataset")); }
         }
         let operations: Table = spec.get("operations")?;
-        let expected: &[&str] = if abyss { &["Compile"] } else if sovereignty { &["InitializeCapital", "CapitalLost", "SelfDestruct", "Council", "Window", "Campaign", "Recon"] } else if daily { &["Assign", "Match", "Cascade", "Project"] } else if projects || freelance { &["Create", "Match"] } else if indices || fields || killmarks || bays || panic || loss || fighters || organizations || standings || dungeons || resources || skyhooks || workforce || upgrades || dens || activities { &["Compile"] } else { &["InjectChips", "ChipExchange"] };
+        let expected: &[&str] = if ess || planets || complexes || abyss { &["Compile"] } else if sovereignty { &["InitializeCapital", "CapitalLost", "SelfDestruct", "Council", "Window", "Campaign", "Recon"] } else if daily { &["Assign", "Match", "Cascade", "Project"] } else if projects || freelance { &["Create", "Match"] } else if indices || fields || killmarks || bays || panic || loss || fighters || organizations || standings || dungeons || resources || skyhooks || workforce || upgrades || dens || activities { &["Compile"] } else { &["InjectChips", "ChipExchange", "UnlockNode", "AssignMission", "FinishMission"] };
         let mut count = 0;
         for pair in operations.pairs::<Value, Value>() {
             let (index, name) = pair?;
@@ -155,11 +160,11 @@ pub(in crate::lua) fn register(lua: &Lua, register: &Table, definitions: Arc<Mut
                 Some(package) => package,
                 None => Arc::new(share_row(&canonical, build_package(lua, row, &config, &sde, daily_goals::model::ValidationContext::Activation(&sde), None)?)),
             }
-        } else if organizations || standings || skyhooks || workforce {
-            let directory = if workforce { "workforce" } else if skyhooks { "skyhooks" } else if standings { "corporation_standings" } else { "alliance_governance" };
+        } else if ess || planets || complexes || organizations || standings || skyhooks || workforce {
+            let directory = if ess { "ess" } else if planets { "planetary" } else if complexes { "fw_complexes" } else if workforce { "workforce" } else if skyhooks { "skyhooks" } else if standings { "corporation_standings" } else { "alliance_governance" };
             let source = bytes(&root, &format!("content/{directory}/policy.lua"), config.data_file_limit_bytes)?;
             let data = bytes(&root, &format!("content/{directory}/data/policy.json"), config.data_file_limit_bytes)?;
-            let data = if workforce { workforce::retained_data(lua, &source, data, &version, &config)? } else if skyhooks { skyhooks::retained_data(lua, &source, data, &version, &config)? } else { data };
+            let data = if ess { ess::retained_data(lua, &source, data, &version, &config)? } else if complexes { fw_complexes::retained_data(lua, &source, data, &version, &config, &sde)? } else if workforce { workforce::retained_data(lua, &source, data, &version, &config)? } else if skyhooks { skyhooks::retained_data(lua, &source, data, &version, &config)? } else { data };
             let row = package_row(namespace.clone(), version, registration.clone(), source, data)?;
             match reuse(&canonical, &row, &sde)? {
                 Some(package) => package,
@@ -283,6 +288,10 @@ pub(in crate::lua) fn register(lua: &Lua, register: &Table, definitions: Arc<Mut
             let bundle = bundle.as_ref().ok_or_else(|| mlua::Error::runtime("adaptation bundle is not configured"))?;
             let source = bytes(&root, "content/ship_adaption/policy.lua", config.data_file_limit_bytes)?;
             let messages_source = bytes(&root, "content/ship_adaption/messages.lua", config.data_file_limit_bytes)?;
+            let group_source = bytes(&root, "content/ship_adaption/npc_ship_groups.json", config.data_file_limit_bytes)?;
+            let mut npc_ship_groups = adaption::parse_npc_ship_groups(&group_source).map_err(|e| mlua::Error::runtime(e.to_string()))?.group_ids;
+            adaption::validate_npc_ship_groups(&sde, &npc_ship_groups).map_err(|e| mlua::Error::runtime(e.to_string()))?;
+            npc_ship_groups.sort_unstable();
             protocol::validate().map_err(|e| mlua::Error::runtime(e.to_string()))?;
             if !matches!(run_adaption(lua, &source, &config, None, Value::Nil, None)?, Value::Boolean(true)) { return Err(mlua::Error::runtime("invalid adaptation policy")); }
             let texts = messages(lua, &messages_source, &config)?;
@@ -294,8 +303,8 @@ pub(in crate::lua) fn register(lua: &Lua, register: &Table, definitions: Arc<Mut
                 if data.len() > maximum || registration.len() > config.data_file_limit_bytes { return Err(mlua::Error::runtime("adaptation package exceeds size limit")); }
                 Ok(Package { row: package_row(namespace.clone(), version.clone(), registration.clone(), source.clone(), data)?, config: config.clone(), domain: PackageDomain::Adaption(catalogue) })
             };
-            let rebuild = || adaption::build(bundle, &sde, texts.clone()).map(Arc::new).map_err(|e| mlua::Error::runtime(e.to_string()));
-            match canonical.get(&key).and_then(|hit| hit.adaption.clone().or_else(|| hit.package.as_ref().and_then(|package| package.adaption().cloned()))) {
+            let rebuild = || adaption::build_complete(bundle, &sde, texts.clone(), &npc_ship_groups).map(Arc::new).map_err(|e| mlua::Error::runtime(e.to_string()));
+            match canonical.get(&key).and_then(|hit| hit.adaption.clone().or_else(|| hit.package.as_ref().and_then(|package| package.adaption().cloned()))).filter(|definitions| definitions.npc_ship_groups() == npc_ship_groups.as_slice()) {
                 Some(definitions) => {
                     let candidate = build(definitions)?;
                     match reuse(&canonical, &candidate.row, &sde)? {

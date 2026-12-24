@@ -3,7 +3,7 @@
 //! Runtime settings, formulas, module-owned wire constants, data lookup and runtime state do not belong here.
 pub mod containers; pub mod dogma; pub mod fighters;
 pub mod sovereignty; pub mod mercenary_dens; pub mod wallets;
-pub mod search; pub mod deployables;
+pub mod search; pub mod deployables; pub mod random_jump; pub mod facwar; pub mod ess;
 /// Client `mutator_clear_dialog.py`: MUTATOR_CLEAR_TYPE_ID, one clearing material.
 pub const MUTATOR_CLEAR_TYPE_ID: i32 = 76356;
 /// RFC 4122: UUIDs contain 16 bytes.

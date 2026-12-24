@@ -111,7 +111,7 @@ impl System {
             b.contact_queued = false;
             b.combat_attempt = None;
             self.notify_drone(id);
-            self.notify_pilot(owner, "OnDroneActivityChange",
+            self.notify_scene_pilot(owner, "OnDroneActivityChange",
                 crate::services::effects::notify::drone_activity(id, None, None));
             self.drone_stop(id);
         }

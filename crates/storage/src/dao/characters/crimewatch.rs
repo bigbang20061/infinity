@@ -1,5 +1,5 @@
-//! Crimewatch security, location, safety level and attacker corporation
-//! persistence in `game.characters`.
+//! Crimewatch security, location, safety level, filament PvP deadline and
+//! attacker corporation persistence in `game.characters`.
 //! This DAO has no direct client mirror or wire contract; the owning service handles those.
 //! Policy, transactions and notifications are not handled here.
 
@@ -82,4 +82,55 @@ pub async fn set_safety(ex: &(impl Executor + ?Sized), character: i64, level: i6
         &[&character, &level],
     ).await?;
     Ok(row.as_ref().map(|r| Safety::from_row(r).safety_level))
+}
+
+struct Pvp {
+    pvp_until: i64,
+}
+
+impl Pvp {
+    fn from_row(r: &Row) -> Self {
+        Self { pvp_until: r.get("pvp_until") }
+    }
+}
+
+/// Persisted preferences and the explicit filament deadline, read together
+/// for client state and admission snapshots.
+pub struct DurableState {
+    pub safety_level: i64,
+    pub pvp_until: i64,
+}
+
+impl DurableState {
+    fn from_row(r: &Row) -> Self {
+        Self { safety_level: r.get("safety_level"), pvp_until: r.get("pvp_until") }
+    }
+}
+
+pub async fn durable_state(ex: &(impl Executor + ?Sized), character: i64) -> Result<Option<DurableState>, crate::Error> {
+    let row = ex.query_opt(
+        "SELECT safety_level, pvp_until FROM game.characters WHERE character_id = $1 AND NOT deleted",
+        &[&character],
+    ).await?;
+    Ok(row.as_ref().map(DurableState::from_row))
+}
+
+/// Extend the durable floor inside the caller's cohort transaction.
+pub async fn extend_pvp(ex: &(impl Executor + ?Sized), character: i64, deadline: i64) -> Result<Option<i64>, crate::Error> {
+    let row = ex.query_opt(
+        "UPDATE game.characters SET pvp_until = GREATEST(pvp_until, $2)
+         WHERE character_id = $1 AND NOT deleted RETURNING pvp_until",
+        &[&character, &deadline],
+    ).await?;
+    Ok(row.as_ref().map(|r| Pvp::from_row(r).pvp_until))
+}
+
+/// GM absolute reset, including zero, must replace the durable floor as well.
+pub async fn set_pvp(ex: &(impl Executor + ?Sized), character: i64, deadline: i64) -> Result<Option<i64>, crate::Error> {
+    let row = ex.query_opt(
+        "UPDATE game.characters SET pvp_until = $2
+         WHERE character_id = $1 AND NOT deleted RETURNING pvp_until",
+        &[&character, &deadline],
+    ).await?;
+    Ok(row.as_ref().map(|r| Pvp::from_row(r).pvp_until))
 }

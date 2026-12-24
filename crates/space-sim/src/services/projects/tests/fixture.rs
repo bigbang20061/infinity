@@ -45,21 +45,24 @@ impl Scene {
     pub(super) async fn new_with_locations(
         choose:Option<fn(&infinity_sde::Sde)->(i64,i64,i32)>,
     ) -> Self {
-        Self::initialize(choose,false).await
+        Self::initialize(choose,false,false).await
     }
     pub(super) async fn freelance() -> Self {
-        Self::initialize(None,true).await
+        Self::initialize(None,true,false).await
+    }
+    pub(super) async fn warfare(freelance: bool) -> Self {
+        Self::initialize(None,freelance,true).await
     }
     async fn initialize(
-        choose:Option<fn(&infinity_sde::Sde)->(i64,i64,i32)>, freelance:bool,
+        choose:Option<fn(&infinity_sde::Sde)->(i64,i64,i32)>, freelance:bool, warfare:bool,
     ) -> Self {
         crate::tests::init_config();
         let mut config = infinity_config::Config::load(std::mem::size_of::<crate::dao::mining_ledger::progress::ProgressLog>()).unwrap();
         config.lua.call_budget_ms = config.lua.call_budget_ms.max(10_000);
         let db = Db::connect(&crate::tests::database::test_database()).await.unwrap();
-        let registry = crate::progress::Registry::new(
-            vec![crate::progress::lua_observer], vec![super::super::progress::registration()],
-        ).unwrap();
+        let mut consumers=vec![super::super::progress::registration()];
+        if warfare { consumers.push(crate::services::daily_goals::progress::registration()); }
+        let registry = crate::progress::Registry::new(vec![crate::progress::lua_observer],consumers).unwrap();
         let registry = crate::progress::tests::fixture_registry(&db, registry).await;
         let db = db.with_progress_registry(registry);
         let (first, peer) = tests::client(db.clone(), 0).await;
@@ -158,22 +161,31 @@ impl Scene {
         for file in ["corporation_projects.lua", "content/corporation_projects/policy.lua", "content/corporation_projects/policy.json"] {
             std::fs::copy(source.join(file), root.join(file)).unwrap();
         }
+        if warfare {
+            for namespace in ["fw_complexes","daily_goals"] {
+                std::fs::copy(source.join(format!("{namespace}.lua")),root.join(format!("{namespace}.lua"))).unwrap();
+                copy_published_scripts(&source.join(format!("content/{namespace}")),&root.join(format!("content/{namespace}")));
+            }
+        }
         if freelance {
             std::fs::copy(source.join("freelance_projects.lua"),root.join("freelance_projects.lua")).unwrap();
             copy_published_scripts(&source.join("content/freelance_projects"),&root.join("content/freelance_projects"));
         }
-        if retained.is_some()&&!freelance{
+        if std::env::var_os("INFINITY_PROJECTS_RESTART_SEED").is_some() && !freelance {
             let entry=root.join("corporation_projects.lua");
-            let source=std::fs::read_to_string(&entry).unwrap().replace("content_version = \"1\"","content_version = \"2\"");
+            let source=std::fs::read_to_string(&entry).unwrap().replace("content_version = \"2\"","content_version = \"1\"");
             std::fs::write(entry,source).unwrap();
-            let data=root.join("content/corporation_projects/policy.json");
-            let mut policy:serde_json::Value=serde_json::from_slice(&std::fs::read(&data).unwrap()).unwrap();
-            policy["version"]=serde_json::json!("2");
-            std::fs::write(data,serde_json::to_vec(&policy).unwrap()).unwrap();
+            std::fs::write(root.join("content/corporation_projects/policy.json"),include_bytes!("retained/corporation_projects_v1.json")).unwrap();
+        }
+        if std::env::var_os("INFINITY_FREELANCE_STATION_SEED").is_some() && freelance {
+            let entry=root.join("freelance_projects.lua");
+            let source=std::fs::read_to_string(&entry).unwrap().replace("content_version = \"1.1.0\"","content_version = \"1.0.0\"");
+            std::fs::write(entry,source).unwrap();
+            std::fs::write(root.join("content/freelance_projects/data/policy.json"),include_bytes!("retained/freelance_projects_v1_0_0.json")).unwrap();
         }
         if retained.is_some()&&freelance{
             let entry=root.join("freelance_projects.lua");
-            let source=std::fs::read_to_string(&entry).unwrap().replace("content_version = \"1.0.0\"","content_version = \"2.0.0\"");
+            let source=std::fs::read_to_string(&entry).unwrap().replace("content_version = \"1.1.0\"","content_version = \"2.0.0\"");
             std::fs::write(entry,source).unwrap();
             let data=root.join("content/freelance_projects/data/policy.json");
             let mut policy:serde_json::Value=serde_json::from_slice(&std::fs::read(&data).unwrap()).unwrap();

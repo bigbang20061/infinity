@@ -24,6 +24,9 @@
 //! survive refit, ship swap, system change and logout, and are cleared on
 //! server restart; expiry is evaluated lazily on admission and removal through
 //! one ordered deadline index, never by polling.
+//! Jump refusals obtain the actual blocking module type from the same resident
+//! fitted-node scan as the existing mode predicates, including running ship
+//! cynos and portals without adding activation state or database reads.
 //!
 //! Normal, forced and dropped endings share one generation-owned terminal:
 //! the record is consumed once, and a successor activation on the same
@@ -531,26 +534,34 @@ pub(crate) fn mode_locked(s: &System, ship: i64) -> bool {
 }
 /// Mobile component admission shares the fitted module's one running spool.
 pub(crate) fn micro_jump_running(s: &System, ship: i64) -> bool {
-    running_mode(s, ship, micro_jump)
+    running_mode(s, ship, micro_jump).is_some()
 }
 
 /// Capital field passengers may ride in siege, but no other mode is exempt.
 pub(super) fn mode_locked_except(s: &System, ship: i64, except: Option<i32>) -> bool {
-    running_mode(s, ship, |effect| ship_mode(effect) && Some(effect as i32) != except)
+    running_mode(s, ship, |effect| ship_mode(effect) && Some(effect as i32) != except).is_some()
 }
 
 /// A disruptive lance needs siege itself, not triage or an industrial core.
 pub(super) fn siege_running(s: &System, ship: i64) -> bool {
-    running_mode(s, ship, |effect| effect == i64::from(infinity_core::consts::dogma::EFFECT_SIEGE))
+    running_mode(s, ship, |effect| effect == i64::from(infinity_core::consts::dogma::EFFECT_SIEGE)).is_some()
 }
 
-fn running_mode(s: &System, ship: i64, matches_effect: impl Fn(i64) -> bool) -> bool {
-    if !matches!(s.combat_phase(ship), Some(crate::space::combat::CombatPhase::Live)) { return false; }
+/// The running immobilizing module's real fitted type for a jump refusal.
+/// Pending, cooling and inactive resident modules carry no movement lock.
+pub(crate) fn blocking_jump_module_type(s: &System, ship: i64) -> Result<Option<i32>, CallError> {
+    Ok(running_mode(s, ship, |effect|
+        ship_mode(effect) || super::cyno::effect(effect) || super::bridge::effect(effect))
+        .map(|(_, type_id)| type_id))
+}
+
+fn running_mode(s: &System, ship: i64, matches_effect: impl Fn(i64) -> bool) -> Option<(i64, i32)> {
+    if !matches!(s.combat_phase(ship), Some(crate::space::combat::CombatPhase::Live)) { return None; }
     let st = combat::state();
-    s.resident_fit(ship, |fit, _| fit.dogma.fitted_modules().any(|(module, _)|
+    s.resident_fit(ship, |fit, _| fit.dogma.fitted_modules().find(|&(module, _)|
         matches!(st.active_cycles.get(&module),
             Some(ActiveCycle::Running { ship: fitted, effect, .. }) if *fitted == ship && matches_effect(*effect))
-        && fit.dogma.module_state(module) == Some((true, true)))).unwrap_or(false)
+        && fit.dogma.module_state(module) == Some((true, true)))).flatten()
 }
 
 /// One activation still forbids early deactivation when its effective

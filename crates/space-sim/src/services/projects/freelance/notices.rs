@@ -36,6 +36,11 @@ pub(crate) async fn removed<E:Send>(ex:&(impl Executor+?Sized),outbox:&mut Outbo
 pub(crate) async fn terminal<E:Send>(ex:&(impl Executor+?Sized),outbox:&mut Outbox<E>,project:&ProjectRow,status:&str)->Result<(),Error>{let id=model::uuid(&project.id)?;let notice=match status{"closed"=>Notice::Closed(id),"expired"=>Notice::Expired(id),"completed"=>Notice::Completed(id),_=>return Err(Error::Invalid)};public(ex,outbox,project,notice).await}
 pub(crate) fn delivery_in(outbox:&mut Outbox,delivery:&str,character:i64,accepted:i64,returned:i64)->Result<(),Error>{let id=model::uuid(delivery)?;let notice=if accepted>0{Notice::ContributionSucceeded{delivery:id,contributed:u64::try_from(accepted).map_err(|_|Error::Invalid)?,remainder:u64::try_from(returned).map_err(|_|Error::Invalid)?}}else{Notice::ContributionFailed{delivery:id}};private(outbox,character,notice)}
 impl<E:Send> infinity_social::access_groups::AclNotices for Outbox<E> {
+ fn structure_access_changed(&mut self, affected:&[infinity_storage::dao::structures::bindings::AffectedStructure], docking_profiles:&std::collections::BTreeSet<i64>) {
+  if !affected.is_empty() {
+   self.structure_access(crate::services::structures::AccessChange::new(affected, docking_profiles));
+  }
+ }
  fn freelance_acl_deleted(&mut self,project:&str,acl:i64,characters:&[i64])->Result<(),infinity_service::call::CallError>{
   let project=model::uuid(project).map_err(infinity_service::call::CallError::from)?;
   for &character in characters{private(self,character,Notice::AclDeleted{project,acl}).map_err(infinity_service::call::CallError::from)?;}Ok(())

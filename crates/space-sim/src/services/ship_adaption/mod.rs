@@ -1,11 +1,12 @@
-//! Ship adaptation chip ledger and retained read-only compatibility service.
-//! Client contracts follow `adaptTreeSvc.py`; node and mission mutations remain
-//! unavailable. Historical chip balances use the captured retained content package.
+//! Ship adaptation ledger, node purchases, mission lifecycle and retained reads.
+//! Mirrors adaptTreeSvc.py using immutable authored definitions and canonical
+//! ship_adaption rows; disabled Lua claims retain truthful read-only state.
 
 pub(crate) mod model;
 pub(crate) mod operations;
 pub(crate) mod policy;
 pub(crate) mod wire;
+mod nodes;
 
 use {crate::{client::Client, lua::content::protocol::{self, Identity, Response}}, infinity_storage::dao}; use infinity_service::call::{Call, CallResult, db_err, notify_error};
 use marshal::Value;
@@ -27,11 +28,11 @@ async fn read_retained(c: &mut Client, call: &Call<'_>) -> CallResult {
     if !dao::characters::selection::owns(&c.db, character, user).await.map_err(db_err)? {
         return Err(notify_error(infinity_core::messages::ship_adaption::UNAVAILABLE));
     }
-    let snapshot = dao::ship_adaption::snapshot(&c.db, character).await.map_err(db_err)?;
-    let Some(subject) = &snapshot.subject else {
+    let snapshot = dao::ship_adaption::full_snapshot(&c.db, character).await.map_err(db_err)?;
+    let Some(subject) = &snapshot.ledger.subject else {
         let identity = || Identity { user, character };
         let (event, text) = match request {
-            model::Request::Missions => ("OnMissionResponsed", protocol::encode_content_text(Response::Mission { identity: identity() }).map_err(db_err)?),
+            model::Request::Missions => ("OnMissionResponsed", protocol::encode_content_text(Response::Mission { identity: identity(), missions: &[], active: None }).map_err(db_err)?),
             model::Request::User => ("OnUserResponsed", protocol::encode_content_text(Response::User { identity: identity(), chips: &[] }).map_err(db_err)?),
             _ => return Err(notify_error(infinity_core::messages::ship_adaption::UNAVAILABLE)),
         };
@@ -39,11 +40,10 @@ async fn read_retained(c: &mut Client, call: &Call<'_>) -> CallResult {
         return Ok(Value::None);
     };
     let definitions = crate::lua::retained_adaption(&subject.content_namespace, &subject.content_version)?;
-    let identity = || Identity { user, character };
     let (event, text) = match request {
-        model::Request::Tree(tree) if definitions.published_tree(tree) => ("OnTreeResponsed", protocol::encode_content_text(Response::Tree { identity: identity(), tree }).map_err(db_err)?),
-        model::Request::Missions => ("OnMissionResponsed", protocol::encode_content_text(Response::Mission { identity: identity() }).map_err(db_err)?),
-        model::Request::User => ("OnUserResponsed", wire::user(definitions.as_ref(), &snapshot, user, character)?),
+        model::Request::Tree(tree) if definitions.published_tree(tree) => ("OnTreeResponsed", wire::tree(&definitions, &snapshot, user, character, tree, None, &[])?),
+        model::Request::Missions => ("OnMissionResponsed", wire::missions(&snapshot, user, character)?),
+        model::Request::User => ("OnUserResponsed", wire::user(definitions.as_ref(), &snapshot.ledger, user, character)?),
         _ => return Err(notify_error(infinity_core::messages::ship_adaption::UNAVAILABLE)),
     };
     c.notify(event, vec![Value::str(text)]);

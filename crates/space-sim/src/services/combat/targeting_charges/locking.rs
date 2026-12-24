@@ -64,6 +64,7 @@ enum RangeRefusal {
 /// current pilot ship, a distinct visible target, sampled gap strictly inside
 /// `max_range` read fresh in this same actor turn.
 fn check(s: &System, character: i64, ship: i64, target: i64, max_range: f64) -> Result<(), RangeRefusal> {
+    if s.force_field_blocks(ship, target) { return Err(RangeRefusal::Unavailable); }
     let Some((source, target_ball)) = s.ball(ship).zip(s.ball(target)) else { return Err(RangeRefusal::Unavailable) };
     if s.pilot_ball(character).is_none_or(|pilot| pilot.id != ship) || ship == target || !s.visible_to(character, target)
         || s.recloning_protected(target, infinity_core::time::filetime_now()) {

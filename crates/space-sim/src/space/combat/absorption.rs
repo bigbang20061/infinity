@@ -16,6 +16,9 @@
 //! armor. The frozen plan carries its resulting condition and typed damage;
 //! committing it never samples again. Flat hits and squadrons do not use seepage.
 //! Shield-gated reinforcement targets drain shield without low-shield seepage.
+//! Customs office reinforcement clamps both fitted and flat damage before attribution.
+//! Faction-warfare hubs admit only the resident warzone's hostile militia;
+//! their hull threshold belongs to occupation capture, never generic ship death.
 
 use super::*;
 
@@ -73,6 +76,7 @@ impl System {
         self.mercenary_den(target).is_some_and(|row| !row.reinforced)
             || self.skyhook_row(target).is_some_and(|row| target != row.item_id || row.state == "shield_vulnerable")
             || self.depot_reinforcement_armed(target)
+            || self.is_customs(target)
     }
 
     pub(crate) fn plan_damage(&self, target: i64, raw: [f64; 4], source: DamageSource,
@@ -85,6 +89,10 @@ impl System {
         force_loss: bool, at: i64, absorption: Absorption, sample: impl FnOnce() -> f64) -> Option<DamagePlan> {
         if at != self.nativefact_clock || !valid_raw(raw) { return None; }
         if self.is_damage_immune(target) && !(force_loss && self.depot_reinforced(target)) { return None; }
+        let faction = source.facts.filter(|facts| facts.actual_actor_character.is_some())
+            .and_then(|facts| facts.context.faction_id);
+        let hub = self.facwar_damage_allowed(target, faction);
+        if hub == Some(false) || (hub.is_some() && force_loss) { return None; }
         let position = self.sample_position(target)?;
         if !position.iter().all(|value| value.is_finite()) { return None; }
         let ball = self.ball(target)?;
@@ -110,9 +118,7 @@ impl System {
         } else {
             if !valid_condition(record.health.single()?) { return None; }
             let mut condition = record.health.single()?.clone();
-            let dt = at.saturating_sub(condition.shield_at).max(0) as f64 / FILETIME_SECOND as f64;
-            condition.now[0] = if self.skyhook_shield_frozen(target) {0.0}else{recharge(condition.now[0], condition.stats.max[0],
-                condition.stats.shield_tau_ms, dt)};
+            condition.now[0] = self.projected_shield(target, &condition, at);
             condition.shield_at = at;
             let old = condition.now;
             let (mut layers, mut armor) = if force_loss {
@@ -135,10 +141,14 @@ impl System {
             };
             // An oversized hit cannot bypass the clamp an active depot arms.
             let reinforce = !force_loss && self.depot_clamp_plan(target, old, &mut condition, &mut layers, &mut armor, at);
-            if !force_loss { self.skyhook_clamp_plan(target, old, &mut condition, &mut layers, &mut armor, at); self.mercenary_den_clamp(target, old, &mut condition, &mut layers, &mut armor); }
+            if !force_loss {
+                self.skyhook_clamp_plan(target, old, &mut condition, &mut layers, &mut armor, at);
+                self.mercenary_den_clamp(target, old, &mut condition, &mut layers, &mut armor);
+                self.customs_clamp_plan(target, old, &mut condition, &mut layers, &mut armor);
+            }
             let dealt = layers.iter().sum::<f64>();
             if !dealt.is_finite() || !valid_condition(&condition) { return None; }
-            let lethal = force_loss || (dealt > 0.0 && condition.now[2] <= 0.0);
+            let lethal = hub.is_none() && (force_loss || (dealt > 0.0 && condition.now[2] <= 0.0));
             (Some(condition), None, old, layers, armor, dealt, lethal, reinforce)
         };
         let mut exact_damage = source.facts.and_then(|facts| facts.actual_actor_character).map(|attacker| {

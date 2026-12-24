@@ -459,7 +459,7 @@ async fn expired_live_context_cannot_submit_owned_adaptation() {
         host: &fixture.host, pin: crate::lua::content::PinnedPolicy::pin(fixture.host.snapshot(), "ship_adaption").unwrap(),
         request: crate::services::ship_adaption::model::Request::Inject { item, quantity: 1 }, identity, user: character.account,
     };
-    let before = infinity_storage::dao::ship_adaption::snapshot(&db, character.character).await.unwrap();
+    let before = infinity_storage::dao::ship_adaption::full_snapshot(&db, character.character).await.unwrap();
     assert!(matches!(run_adaption(&mut client, metadata, before, &live, deadline).await, Err(CallError::Internal(_))));
     let plan = crate::lua::tests::ship_adaption::fixture::inject_plan(&pin, &fixture.sde, fixture.injector, 1);
     let result = submit_adaption(&client, fixture.host.clone(), pin, identity, character.account, 0,

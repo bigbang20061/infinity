@@ -8,7 +8,7 @@ fn shipped_policy_keeps_exact_filters_caps_and_calendar_year() {
     let config = LuaConfig::default();
     let source = include_bytes!("../../../../../lua/content/corporation_projects/policy.lua");
     let data = include_bytes!("../../../../../lua/content/corporation_projects/policy.json");
-    let definitions = super::super::compile(&lua, source, data, "1", &config).unwrap();
+    let definitions = super::super::compile(&lua, source, data, "2", &config).unwrap();
     let configuration = MethodConfig { method: Method::DamageShip, wire_field: "damaged_ship".into(), predicate: Predicate::Equal(Filter::Character, 9_007_199_254_740_993), include_implants: false, wire: Vec::new() };
     let mut input = input(&definitions, &configuration).unwrap();
     input.cap = Some(u64::MAX);

@@ -3,7 +3,7 @@
 -- against live player state or exposes database operations.
 local function Compile(input)
     local authored = input.authored
-    if authored.version ~= 'achievement-progression-v1'
+    if authored.version ~= 'achievement-progression-v2'
         or authored.matching ~= 'and_keys_or_values'
         or authored.scoring ~= 'incremental_milestone_points'
         or authored.rewards ~= 'all_milestone_rewards' then

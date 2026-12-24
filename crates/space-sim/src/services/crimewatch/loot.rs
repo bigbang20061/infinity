@@ -7,6 +7,9 @@
 //! the frozen owner/corporation/fleet team the producer captured. Abandonment
 //! is irreversible, changes only the flag and revision, never item owner or
 //! contents, and carries no theft consequence.
+//! Militia enemies use the ROOT's immutable `warFactionID`, before the NPC
+//! corporation and safe-security cutoffs; current owner enrollment cannot
+//! rewrite historical loot identity.
 //! A deduplicated mixed batch reserves the pilot/session and all scene roots
 //! before one sorted-lock durable transaction; transient flags and every slim
 //! publish only after COMMIT. Any refused target leaves the whole batch intact.
@@ -100,6 +103,20 @@ pub(crate) struct LootOrgs {
     /// A live war crosses {caller corporation, caller alliance} × {root
     /// corporation, root alliance} in either direction.
     pub at_war: bool,
+    /// Caller enrollment is hostile to the root's immutable militia snapshot.
+    pub militia_enemy: bool,
+}
+
+/// Build root organization facts from confirmed resident caller law, without
+/// consulting current owner membership or allocating per-take state.
+pub(crate) fn from_law(inputs: &crate::space::combat::law::LawInputs, root: &crate::space::Ball, at: i64) -> Option<LootOrgs> {
+    let crate::space::combat::law::OwnerKind::Character { corporation, alliance, friendly_fire, .. } = &inputs.owner else { return None };
+    let owner_corporation = root.corp_id;
+    let owner_alliance = (root.alliance_id > 0).then_some(root.alliance_id);
+    let at_war = inputs.wars.iter().any(|war| war.starts_at < at && war.finishes_at.is_none_or(|end| end > at)
+        && war_crosses(war.declared_by, war.against, *corporation, *alliance, owner_corporation, owner_alliance));
+    Some(LootOrgs { owner_corporation, friendly_fire_legal: friendly_fire.effective(at), at_war,
+        militia_enemy: infinity_core::consts::facwar::is_combat_enemy(inputs.war_faction_id, root.war_faction_id()) })
 }
 
 /// Whether one war declaration crosses side `a`'s {corporation, alliance}
@@ -126,6 +143,7 @@ pub(crate) fn freely_attackable(owner: i64, caller: &LootCaller, orgs: &LootOrgs
         || st.engagements.get(&(caller.character, owner)).is_some_and(|until| *until > now) { return true; }
     if st.pilots.get(&owner).is_some_and(|pilot| pilot.criminal_until > now || pilot.suspect_until > now) { return true; }
     if owner_security.is_some_and(|value| value <= infinity_config::game().crimewatch.outlaw_threshold) { return true; }
+    if orgs.militia_enemy { return true; }
     if caller.corporation == 0 || system_security >= SAFE_SEC_MINIMUM { return false; }
     if orgs.at_war { return true; }
     orgs.friendly_fire_legal && (owner == caller.corporation || orgs.owner_corporation == caller.corporation)
@@ -240,7 +258,8 @@ async fn abandon_batch(
                 // Validate the entire set before its first write.
                 for root in &roots {
                     let captured = &batch.roots[batch.roots.binary_search_by_key(&root.item_id, |root| root.id).map_err(|_| denied())?];
-                    if root.location_id != system || root.type_id != captured.type_id || root.owner_id != captured.owner
+                    if root.type_id == infinity_sde::planetary::TYPE_LAUNCH_CONTAINER
+                        || root.location_id != system || root.type_id != captured.type_id || root.owner_id != captured.owner
                         || lifecycle.get(&root.item_id).is_some_and(|meta| meta.expires_at <= now) { return Err(denied()); }
                     let rights = root.rights.as_ref().map(|stored| &stored.rights);
                     if !has_rights(&caller, root.owner_id, rights, false) {

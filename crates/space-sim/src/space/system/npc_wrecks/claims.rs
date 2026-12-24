@@ -193,7 +193,9 @@ impl System {
         let entry = self.npc_wrecks.roots.get(&root)?;
         let ball = self.sampled_ball(root)?;
         let radius = sde.types.get(kind).and_then(|t| t.radius).map(|radius| radius as f32).unwrap_or(ball.radius);
-        Some(debris_ball(id, kind, entry.item.owner_id, ball.corp_id, ball.pos, radius, None, false, self.ms))
+        let mut replacement = debris_ball(id, kind, entry.item.owner_id, ball.corp_id, ball.pos, radius, None, false, self.ms);
+        replacement.set_war_faction_id(ball.war_faction_id());
+        Some(replacement)
     }
 
     /// Settle one claim: Committed applies its frozen delta exactly once,

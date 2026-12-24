@@ -40,6 +40,7 @@ pub(crate) mod cargo;
 pub(crate) mod character;
 pub(crate) mod fighters;
 pub(crate) mod loading;
+pub(crate) mod adaption;
 mod dynamic_items;
 
 use infinity_service::call::{db_err, CallError};

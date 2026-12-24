@@ -308,6 +308,7 @@ Stay inside the existing ranges, and pick a fresh, non-overlapping range for any
 | Corporation recruitment advertisements | 10,200,000,000,000 to 10,249,999,999,999 | `game.corp_recruitment_ads_ad_id_seq` |
 | Sovereignty campaigns | 10,250,000,000,000 to 10,299,999,999,999 | `game.sov_campaigns_campaign_id_seq` |
 | Owner notebook entries | 10,300,000,000,000 to 10,349,999,999,999 | `game.owner_notes_note_id_seq` |
+| Structure profiles | 10,350,000,000,000 to 10,399,999,999,999 | `game.structure_profiles_profile_id_seq` |
 
 ### Logging
 

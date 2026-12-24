@@ -40,7 +40,7 @@ pub(in crate::services) struct Manifest {
 pub(in crate::services) async fn create_debris(
     ex: &(impl Executor + ?Sized), sde: &Sde, ship: i64, ship_type: i32, owner: i64,
     system: i64, position: [f64; 3], now: i64, killmail_id: i64,
-    rights: &infinity_storage::dao::items::loot_rights::LootRights, lifetime_seconds: i64,
+    rights: &infinity_storage::dao::items::loot_rights::LootRights, lifetime_seconds: i64, war_faction: Option<i64>,
 ) -> Result<Option<infinity_storage::dao::killmails::loss::DebrisOutcome>, CallError> {
     if super::medical::is_capsule(sde, ship_type) { return Ok(None); }
     let hull = sde.types.get(ship_type).ok_or_else(|| CallError::Internal(anyhow::anyhow!("loss hull type missing")))?;
@@ -49,6 +49,7 @@ pub(in crate::services) async fn create_debris(
         .ok_or_else(|| CallError::Internal(anyhow::anyhow!("loss wreck mapping missing")))?;
     let root = infinity_storage::dao::items::creation::positioned(ex, wreck_type, owner, system, position).await.map_err(db_err)?;
     infinity_storage::dao::items::loot_rights::insert(ex, root, rights).await.map_err(db_err)?;
+    infinity_storage::dao::items::facwar::capture(ex, root, war_faction).await.map_err(db_err)?;
     let duration = lifetime_seconds.checked_mul(infinity_core::consts::FILETIME_SECOND)
         .ok_or_else(|| CallError::Internal(anyhow::anyhow!("debris duration overflow")))?;
     let deadline = now.checked_add(duration).ok_or_else(|| CallError::Internal(anyhow::anyhow!("debris deadline overflow")))?;

@@ -83,7 +83,8 @@ fn source_ready(system: &System, ship: i64, owner: i64, inputs: Inputs) -> Resul
     if inputs.velocity_limit.is_some_and(|limit| crate::space::dot(velocity, velocity).sqrt() > limit) {
         return Err(notify_error(messages::effects::CYNO_TOO_FAST));
     }
-    if !inputs.covert && system.cyno_suppressed(ship) {
+    if system.inside_force_field_ball(ship).is_some() || system.ess_restricted(ship)
+        || (!inputs.covert && system.cyno_suppressed(ship)) {
         return Err(notify_error(messages::effects::CYNO_UNAVAILABLE));
     }
     Ok(())

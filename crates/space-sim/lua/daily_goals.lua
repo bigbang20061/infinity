@@ -2,7 +2,7 @@
 register.content {
     key = "daily_goals",
     schema_version = 1,
-    content_version = "2",
+    content_version = "3",
     datasets = {},
     state_schema = "daily_goals_v1",
     operations = { "Assign", "Match", "Cascade", "Project" },

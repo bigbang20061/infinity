@@ -2,6 +2,8 @@
 //! Restrictions and routes come from the bound package; range and fitting are
 //! sampled in the current actor. The shared warp owner retains all movement
 //! admission, and room activation waits for the real arrival callback.
+//! Faction-warfare gates route only by their actor-owned exact gate identity;
+//! every other keeper gate retains the ordinary dungeon path.
 use super::*;
 use infinity_service::{call::user_error, identity::Identity};
 use crate::space::system::warp::WarpDestination;
@@ -10,6 +12,7 @@ fn refused() -> CallError { notify_error(messages::exploration::GATE_UNAVAILABLE
 
 pub(in crate::services::exploration) async fn dispatch(c: &mut Client, call: &Call<'_>) -> Option<CallResult> {
     if call.service != "keeper" { return None; }
+    if let Some(result) = crate::services::ess::gate::dispatch(c, call).await { return Some(result); }
     Some(match call.method {
         "ActivateAccelerationGate" => activate(c, call).await,
         "GetCurrentDungeonForCharacter" => current(c).await,
@@ -23,6 +26,9 @@ async fn activate(c: &mut Client, call: &Call<'_>) -> CallResult {
     let ship = identity.ship_id.ok_or_else(refused)?;
     if call.args.len() != 1 { return Err(refused()); }
     let gate_id = call.args[0].as_int().filter(|id| *id > 0).ok_or_else(refused)?;
+    if let Some(result) = crate::services::exploration::facwar::activate_gate(c, gate_id).await {
+        return result;
+    }
     let (site, room_id, gate_index) = {
         let state = state();
         state.sites.values().filter(|site| site.system == system)

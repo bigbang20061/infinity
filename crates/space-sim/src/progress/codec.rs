@@ -20,6 +20,9 @@ fn validate(event: &GameEvent) -> anyhow::Result<()> {
     if crate::lua::events::goals::kind(event).is_some() {
         return crate::lua::events::goals::validate(event);
     }
+    if crate::lua::events::facwar::metadata(event).is_some() {
+        return crate::lua::events::facwar::validate(event);
+    }
     match event {
         GameEvent::MiningCyclesCompleted { cycle_count, .. } => {
             anyhow::ensure!(*cycle_count > 0, "invalid completed mining cycle count");
@@ -67,7 +70,7 @@ fn validate(event: &GameEvent) -> anyhow::Result<()> {
             Ok(())
         }
         GameEvent::LoyaltyPointsEarned { issuer_id, amount, reason, occurred_at, context, .. } => {
-            anyhow::ensure!(*issuer_id != infinity_core::consts::CORP_HERALDRY && *amount > 0 && *reason == LoyaltyReason::MissionReward && context.origin == FactOrigin::Natural && *occurred_at > 0, "invalid loyalty earning");
+            anyhow::ensure!(*issuer_id != infinity_core::consts::CORP_HERALDRY && *amount > 0 && matches!(reason, LoyaltyReason::MissionReward | LoyaltyReason::FactionWarfare) && context.origin == FactOrigin::Natural && *occurred_at > 0, "invalid loyalty earning");
             Ok(())
         }
         _ => Ok(()),

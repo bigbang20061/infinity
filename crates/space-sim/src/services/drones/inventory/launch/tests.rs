@@ -174,6 +174,7 @@ async fn launch_commit_retry_publishes_each_drone_once() {
         f.set(f.ship, ATTR_DRONE_BANDWIDTH, 4.0 * fit.dogma.value(Key::Drone(source), ATTR_DRONE_BANDWIDTH_USED)).await;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         f.world.register_pilot(f.owner, tx);
+        let mut scene = f.observe_scene().await;
         f.db.execute(&format!("CREATE SEQUENCE {names}_seq"), &[]).await.unwrap();
         created = 1;
         f.db.execute(&format!("CREATE FUNCTION {names}_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF nextval('{names}_seq') = 1 THEN RAISE EXCEPTION 'retry' USING ERRCODE='40001'; END IF; RETURN NULL; END $$"), &[]).await.unwrap();
@@ -200,8 +201,12 @@ async fn launch_commit_retry_publishes_each_drone_once() {
         let mut notices = Vec::new();
         let mut states = std::collections::BTreeMap::new();
         while let Ok((event, args)) = rx.try_recv() {
-            if event == "OnDroneStateChange" { *states.entry(args.first().and_then(Value::as_int).unwrap()).or_insert(0) += 1; }
             notices.push((event, args));
+        }
+        while let Ok(delivery) = scene.try_recv() {
+            if let crate::space::SceneDelivery::Notify { event: "OnDroneStateChange", args } = delivery {
+                *states.entry(args.first().and_then(Value::as_int).unwrap()).or_insert(0) += 1;
+            }
         }
         assert_eq!(states, std::collections::BTreeMap::from([(source, 1), (ids[0], 1), (ids[1], 1)]));
         let descriptor = infinity_service::values::item_descriptor();

@@ -3,7 +3,9 @@
 //! captured, the abandoned flag and its optimistic-concurrency revision.
 //! The row dies with its root through the item cascade; a replacement root
 //! receives the same row by `move_root` before the old root is deleted.
-//! Policy, transactions, refusals, notifications and World are caller concerns.
+//! Positioned roots also project their immutable militia snapshot from
+//! `game.fw_root_factions` in the same query. Policy, transactions, refusals,
+//! notifications and World are caller concerns.
 
 use crate::Executor;
 use crate::Error;
@@ -49,6 +51,8 @@ pub struct PositionedRoot {
     /// No content rows under this root.
     pub empty: bool,
     pub rights: Option<StoredRights>,
+    /// Immutable militia snapshot captured at root birth; legacy roots are neutral.
+    pub war_faction_id: Option<i64>,
 }
 
 fn positioned(row: &tokio_postgres::Row) -> PositionedRoot {
@@ -66,14 +70,16 @@ fn positioned(row: &tokio_postgres::Row) -> PositionedRoot {
         pos: [row.get("x"), row.get("y"), row.get("z")],
         empty: row.get("empty"),
         rights: rights.map(|rights| StoredRights { rights, revision: row.get("revision") }),
+        war_faction_id: row.get("war_faction_id"),
     }
 }
 
 const POSITIONED: &str =
     "SELECT i.item_id, i.type_id, i.owner_id, i.location_id, i.x, i.y, i.z, \
-     r.rights_owner_id, r.corporation_id, r.fleet_id, r.abandoned, r.revision, \
+     r.rights_owner_id, r.corporation_id, r.fleet_id, r.abandoned, r.revision, f.war_faction_id, \
      (SELECT COUNT(*) FROM game.items c WHERE c.location_id = i.item_id AND c.jump_clone_id IS NULL) = 0 AS empty \
      FROM game.items i LEFT JOIN game.loot_rights r ON r.root_item_id = i.item_id \
+     LEFT JOIN game.fw_root_factions f ON f.root_item_id = i.item_id \
      WHERE i.jump_clone_id IS NULL AND i.singleton AND i.quantity = 1 \
      AND i.x IS NOT NULL AND i.y IS NOT NULL AND i.z IS NOT NULL";
 

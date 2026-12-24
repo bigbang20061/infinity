@@ -1,5 +1,5 @@
 {
-  "version":{"major":1,"minor":0,"patch":0},
+  "version":{"major":1,"minor":1,"patch":0},
   "source":"Server-authored freelance catalogue using resident native contribution metadata; publication, accepted value classes and count units are server policy, not a production catalogue capture",
   "base_fee_per_day":{"units":100000,"nanos":0},
   "broadcasting_fee_per_day_per_location":{"units":10000,"nanos":0},
@@ -10,10 +10,10 @@
   "scalar_min_bits":4591870180066957722,
   "scalar_max_bits":4611686018427387904,
   "methods":[
-    {"name":"CaptureFWComplex","engine_method":"CaptureFacWarComplex","published":false,"producer":"none","refusal":"Faction warfare complex capture gameplay is unavailable"},
+    {"name":"CaptureFWComplex","engine_method":"CaptureFacWarComplex","published":true,"producer":"Natural FactionWarfareComplexCaptured count; faction is previous owner","refusal":null},
     {"name":"CompleteGoal","engine_method":"CompleteGoal","published":true,"producer":"Natural ordinary DailyGoalCompleted count; paid, derived and project completions excluded","refusal":null},
     {"name":"DamageShip","engine_method":"DamageShip","published":true,"producer":"Actual applied CombatActions damage","refusal":null},
-    {"name":"DefendFWComplex","engine_method":"DefendFacWarComplex","published":false,"producer":"none","refusal":"Faction warfare complex defense gameplay is unavailable"},
+    {"name":"DefendFWComplex","engine_method":"DefendFacWarComplex","published":true,"producer":"Natural FactionWarfareComplexDefended count; faction is owner","refusal":null},
     {"name":"DeliverItem","engine_method":"DeliverItem","published":true,"producer":"Accepted physical station escrow quantity, not admission or returned items","refusal":null},
     {"name":"EarnEverMarks","engine_method":"EarnEverMarks","published":true,"producer":"Positive natural EverMarksEarned amount","refusal":null},
     {"name":"EarnLoyaltyPoints","engine_method":"EarnLoyaltyPoints","published":true,"producer":"Positive natural LoyaltyPointsEarned amount","refusal":null},
@@ -46,7 +46,7 @@
     "corporation_office_location":{"station":"Facility"},
     "lp_npc_corporation":{"corporation":"Issuer"},
     "empire_faction":{"faction":"Faction"},
-    "factional_warfare_complex_type":{"complex_type":"Archetype"},
+    "factional_warfare_complex_type":{"archetype":"Archetype"},
     "signature_type":{"signature_type":"SignatureType"},
     "hacking_container_type":{"hacking_container_type":"HackKind"}
   },

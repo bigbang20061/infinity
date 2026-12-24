@@ -353,6 +353,60 @@ pub(crate) async fn drain_exact_guarded(db: &Db, world: &World, system: i64, shi
     Ok(capacitor_operation(db, world, system, ship, Operation::Drain(amount), resistance_attribute, Some(guard), offense).await?.map(|(_, amount, owner)| (amount, owner)))
 }
 
+/// Fitted capacitor results settle in one actor turn. Nosferatu uses the live
+/// source/target fractions and records only energy both removed and received.
+/// The existing action budget is reserved before any effect mutation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn apply_capacitor_effect(world: &World, system: i64, target: i64,
+    amount: f64, resistance: Option<i32>, guard: NpcCapacitorGuard,
+    kind: crate::services::effects::EffectKind, nos_override: bool,
+    mut attempt: crate::services::effects::space_source::PreparedCombatAttempt, illegal: bool) -> Result<(), CallError> {
+    use crate::services::effects::EffectKind;
+    use crate::lua::events::combat::CombatActionKind;
+    let sde = world.sde().clone();
+    world.with(system, move |s| {
+        let source = attempt.facts();
+        let offensive = matches!(kind, EffectKind::Neutralizer | EffectKind::Nosferatu);
+        let owed = if offensive {
+            match crate::services::effects::weapons::reserve_offense(s, &mut attempt, target, illegal) {
+                Ok(key) => key,
+                Err(error) => { attempt.cancel_owned(); attempt.finish_in_actor(s); return Err(error); }
+            }
+        } else { None };
+        let action_kind = match kind {
+            EffectKind::Neutralizer => CombatActionKind::CapacitorNeutralization,
+            EffectKind::Nosferatu => CombatActionKind::CapacitorLeech,
+            EffectKind::CapTransfer => CombatActionKind::CapacitorTransfer,
+            _ => unreachable!("not a targeted capacitor effect"),
+        };
+        let result = (|| {
+            let reservation = s.reserve_effect_action(source, target, action_kind, true)?;
+            let applied = (|| {
+                if !guard.valid(s) { return Ok(None); }
+                if kind == EffectKind::Nosferatu {
+                    let Some((me, _, _)) = capacitor_operation_in_actor(s, &sde, source.entity.item_id, Operation::Snapshot, None, None)? else { return Ok(None) };
+                    let Some((victim, _, _)) = capacitor_operation_in_actor(s, &sde, target, Operation::Snapshot, None, None)? else { return Ok(None) };
+                    if !crate::services::effects::capacitor::nos_allowed(me.level, me.capacity, victim.level, victim.capacity, nos_override) { return Ok(None); }
+                }
+                let op = if kind == EffectKind::CapTransfer { Operation::Inject(amount) } else { Operation::Drain(amount) };
+                let Some((_, actual, _)) = capacitor_operation_in_actor(s, &sde, target, op, resistance, Some(guard))? else { return Ok(None) };
+                let accepted = if kind == EffectKind::Nosferatu {
+                    capacitor_operation_in_actor(s, &sde, source.entity.item_id, Operation::Inject(actual), None, None)?
+                        .map_or(0.0, |(_, received, _)| received.min(actual))
+                } else { actual };
+                Ok(Some(accepted))
+            })();
+            s.finish_effect_action(reservation, applied.as_ref().ok().copied().flatten().unwrap_or(0.0));
+            applied
+        })();
+        if offensive {
+            crate::services::effects::weapons::finish_reserved(s, &mut attempt, owed.as_deref(), matches!(result, Ok(Some(_))));
+        } else { attempt.finish_in_actor(s); }
+        result.map(|_| ()).map_err(|refusal| crate::services::combat::damage::fact_refusal(system, refusal)
+            .unwrap_or_else(|| CallError::Internal(anyhow::anyhow!("capacitor result refused: {refusal:?}"))))
+    }).await.unwrap_or(Ok(()))
+}
+
 /// One superweapon warmup neutralization inside the system actor's own turn:
 /// every ball inside `radius` of `center` except `source` loses `amount`
 /// scaled by its signature factor against `signature_radius` and by its fitted

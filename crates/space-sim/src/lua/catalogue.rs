@@ -62,6 +62,8 @@ impl Catalogue {
             let sov_resources = if row.namespace == content::sov_infrastructure::NAMESPACE { Some(Arc::new(content::sov_infrastructure::decode_retained(&row, config)?)) } else { None };
             let skyhooks = if row.namespace == content::skyhooks::NAMESPACE { Some(Arc::new(content::skyhooks::decode_retained(&row, config)?)) } else { None };
             if row.namespace == content::workforce::NAMESPACE { content::workforce::decode_retained(&row, config)?; }
+            if row.namespace == content::ess::NAMESPACE { content::ess::decode_retained(&row, config)?; }
+            if row.namespace == content::fw_complexes::NAMESPACE { content::fw_complexes::decode_retained(&row, config)?; }
             let sov_upgrades = if row.namespace == content::sov_upgrades::NAMESPACE { Some(Arc::new(content::sov_upgrades::decode_retained(&row, config)?)) } else { None };
             let mercenary_dens = if row.namespace == content::mercenary_dens::NAMESPACE { Some(Arc::new(content::mercenary_dens::decode_retained(&row, config)?)) } else { None };
             let mercenary_activities = if row.namespace == content::mercenary_activities::NAMESPACE { Some(Arc::new(content::mercenary_activities::decode_retained(&row, config)?)) } else { None };

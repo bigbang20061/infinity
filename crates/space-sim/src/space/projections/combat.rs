@@ -112,6 +112,24 @@ impl System {
             self.combat_facts.as_mut().expect("active scramble ledger")
                 .rebind_scramble(handle, source, target, at).expect("combat affiliation continuation invariant");
         }
+        self.rebind_combat_factions();
+    }
+
+    /// Continue live scramble intervals with current militia; accepted history
+    /// remains closed in the ledger and is never rewritten.
+    pub(crate) fn rebind_combat_factions(&mut self) {
+        let at = self.combat_fact_time();
+        let handles: Vec<_> = self.projections.values().flatten().filter_map(|p| p.scramble).collect();
+        for handle in handles {
+            let Some((mut source, mut target)) = self.combat_facts.as_ref().and_then(|facts| facts.scramble_identity(handle)) else { continue };
+            let before = (source.entity.faction_id, source.context.faction_id, target.faction_id);
+            if let Some(inputs) = self.current_law_inputs(source.entity.item_id) { source.entity.faction_id = inputs.war_faction_id; }
+            if let Some(inputs) = source.context.ship_id.and_then(|ship| self.current_law_inputs(ship)) { source.context.faction_id = inputs.war_faction_id; }
+            if let Some(inputs) = self.current_law_inputs(target.item_id) { target.faction_id = inputs.war_faction_id; }
+            if before == (source.entity.faction_id, source.context.faction_id, target.faction_id) { continue; }
+            self.combat_facts.as_mut().expect("active scramble ledger")
+                .rebind_scramble(handle, source, target, at).expect("combat affiliation continuation invariant");
+        }
     }
 
 

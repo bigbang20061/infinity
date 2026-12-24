@@ -84,8 +84,8 @@ use tracing::{debug, info, warn};
 
 const HI_SLOTS: std::ops::RangeInclusive<i32> = 27..=34;
 pub(super) const ATTR_DAMAGE: [i32; 4] = [ATTR_EM_DAMAGE, ATTR_THERMAL_DAMAGE, ATTR_KINETIC_DAMAGE, ATTR_EXPLOSIVE_DAMAGE];
-const ATTR_HP: [i32; 3] = [ATTR_SHIELD_CAPACITY, ATTR_ARMOR_HP, ATTR_STRUCTURE_HP];
-const ATTR_RESONANCE: [[i32; 4]; 3] = [
+pub(crate) const ATTR_HP: [i32; 3] = [ATTR_SHIELD_CAPACITY, ATTR_ARMOR_HP, ATTR_STRUCTURE_HP];
+pub(crate) const ATTR_RESONANCE: [[i32; 4]; 3] = [
     [ATTR_SHIELD_EM_DAMAGE_RESONANCE, ATTR_SHIELD_THERMAL_DAMAGE_RESONANCE, ATTR_SHIELD_KINETIC_DAMAGE_RESONANCE, ATTR_SHIELD_EXPLOSIVE_DAMAGE_RESONANCE],
     [ATTR_ARMOR_EM_DAMAGE_RESONANCE, ATTR_ARMOR_THERMAL_DAMAGE_RESONANCE, ATTR_ARMOR_KINETIC_DAMAGE_RESONANCE, ATTR_ARMOR_EXPLOSIVE_DAMAGE_RESONANCE],
     [ATTR_STRUCTURE_EM_DAMAGE_RESONANCE, ATTR_STRUCTURE_THERMAL_DAMAGE_RESONANCE, ATTR_STRUCTURE_KINETIC_DAMAGE_RESONANCE, ATTR_STRUCTURE_EXPLOSIVE_DAMAGE_RESONANCE],
@@ -640,9 +640,9 @@ pub(crate) fn forget_gm_spawn(world: &World, id: i64) {
 
 
 
-pub async fn spawn_npc(db: Db, world: Arc<World>, system: i64, id: i64, type_id: i32, owner: Option<i64>) -> Result<(), CallError> {
+pub async fn spawn_npc(db: Db, world: Arc<World>, system: i64, id: i64, type_id: i32, owner: Option<i64>, origin: Option<infinity_service::facts::FactOrigin>) -> Result<(), CallError> {
     let token = world.with(system, move |s| s.capture_ball(id)).await.flatten();
-    let brain = prepare_npc_brain(db, &world, Arc::downgrade(&world), system, id, type_id, owner);
+    let mut brain = prepare_npc_brain(db, &world, Arc::downgrade(&world), system, id, type_id, owner); brain.fact_origin = origin;
     npc::install(&world, system, id, type_id, token, brain).await
 }
 /// Construct shared live/cold AI and effects without dispatching work or touching an actor.

@@ -4,14 +4,14 @@ if content.data('shipadaptionnodes') == nil then return end
 register.content {
     key = 'ship_adaption',
     schema_version = 1,
-    content_version = '2',
+    content_version = '3',
     datasets = {
         'shipadaptionnodes', 'shipadaptiontrees', 'shipadaptionnodetypes',
         'shipadaptionnodeunlocktypes', 'shipadaptionconfig', 'shipadaptionchips',
         'shipadaptionchipexchangeconfig',
     },
-    state_schema = 'ship_adaption_chip_v1',
-    operations = { 'InjectChips', 'ChipExchange' },
+    state_schema = 'ship_adaption_nodes_v1',
+    operations = { 'InjectChips', 'ChipExchange', 'UnlockNode', 'AssignMission', 'FinishMission' },
     progress_rules = {},
 }
 
@@ -25,3 +25,6 @@ register.rpc('shipAdaptionMgr', 'fetch_missions', invoke)
 register.rpc('shipAdaptionMgr', 'fetch_user_data', invoke)
 register.rpc('shipAdaptionMgr', 'InjectChips', invoke)
 register.rpc('shipAdaptionMgr', 'call_chip_exchange', invoke)
+register.rpc('shipAdaptionMgr', 'call_unlock_node', invoke)
+register.rpc('shipAdaptionMgr', 'call_assign_mission', invoke)
+register.rpc('shipAdaptionMgr', 'call_finish_node_mission', invoke)

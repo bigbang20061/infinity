@@ -1,5 +1,7 @@
 //! Exploration sites mechanics.
 //! Shared exploration state and data sources are documented in the parent module.
+//! Connection cooldowns use `game.wormhole_polarizations`, including cold reads;
+//! the jump checkpoint commits cooldown, mass and location together.
 
 use infinity_core::time::{filetime_ticks_from_seconds, filetime_now, minutes_to_seconds, seconds_to_ms, now_ms};
 use super::*;
@@ -104,6 +106,7 @@ pub(super) fn belt_classes(security: f64) -> &'static [&'static str] {
 /// A finished site leaves (with any containers) and one of the same kind appears
 /// elsewhere in the system.
 pub(super) async fn replace_site(db: &Db, world: &World, site_id: i64) -> Result<(), CallError> {
+    if state().sites.get(&site_id).is_some_and(super::facwar::owns) { return Ok(()); }
     if state().sites.get(&site_id).is_some_and(|site| site.run.instance.is_some()) { return Ok(()); }
     if super::upgrades::cleared(db, world, site_id).await? { return Ok(()); }
     let Some(old) = state().sites.get(&site_id).cloned() else { return Ok(()) };
@@ -293,9 +296,6 @@ impl WormholeTransit {
             fit.dogma.value(key, infinity_core::consts::dogma::ATTR_MASS))
             .filter(|mass| mass.is_finite() && *mass > 0.0)
             .ok_or_else(|| notify_error(messages::MUST_BE_IN_SPACE))?;
-        if polarization(self.character, self.site).is_some() {
-            return Err(notify_error(messages::WORMHOLE_POLARIZED_FOR_SHIP));
-        }
         Ok(())
     }
 
@@ -318,7 +318,8 @@ impl WormholeTransit {
                 return Err(notify_error(messages::wormhole_mass_limit(kg_to_tonnes(w.jump_mass))));
             }
         }
-        if polarization(self.character, self.site).is_some() {
+        let connection = self.site.min(self.other);
+        if infinity_storage::dao::exploration::polarization::active(tx, self.character, connection, now).await.map_err(db_err)?.is_some() {
             return Err(notify_error(messages::WORMHOLE_POLARIZED_FOR_SHIP));
         }
         let mut collapsed = false;
@@ -330,6 +331,11 @@ impl WormholeTransit {
             w.mass_used += self.mass;
             collapsed |= w.mass_used >= w.mass_max;
         }
+        if !infinity_storage::dao::exploration::polarization::record(
+            tx, self.character, connection, now, now + filetime_ticks_from_seconds(POLARIZATION_SECS),
+        ).await.map_err(db_err)? {
+            return Err(notify_error(messages::WORMHOLE_POLARIZED_FOR_SHIP));
+        }
         if collapsed {
             infinity_storage::dao::exploration::delete_sites(tx, &mut vec![self.site, self.other]).await.map_err(db_err)?;
         }
@@ -340,7 +346,6 @@ impl WormholeTransit {
         let CommittedWormhole { sites, collapsed } = committed;
         {
             let mut st = state();
-            st.polarized.insert((self.character, self.site.min(self.other)), filetime_now() + POLARIZATION_SECS * FILETIME_SECOND);
             for site in &sites {
                 if collapsed { st.sites.remove(&site.id); }
                 else if let Some(current) = st.sites.get_mut(&site.id) { current.wormhole = site.wormhole.clone(); }
@@ -404,12 +409,13 @@ pub(super) fn connection(site: i64) -> Option<i64> {
     state().sites.get(&site).and_then(|s| s.wormhole.as_ref().map(|w| site.min(w.other)))
 }
 
-/// wormholeMgr.GetWormholePolarization(wormholeID) -> (endTime, duration) while the pilot
-/// can't jump this connection again (spacecomponents jumpPolarization), else None.
-pub(super) fn polarization(char_id: i64, site: i64) -> Option<(i64, i64)> {
-    let connection = connection(site)?;
-    let until = *state().polarized.get(&(char_id, connection))?;
-    (until > filetime_now()).then_some((until, POLARIZATION_SECS * FILETIME_SECOND))
+/// The client reads a FILETIME deadline and a duration in seconds, not ticks.
+/// Resolve either endpoint from storage, even before the system's cold load.
+pub(super) async fn polarization(db: &Db, char_id: i64, site: i64) -> Result<Option<(i64, i64)>, CallError> {
+    let now = filetime_now();
+    infinity_storage::dao::exploration::polarization::prune(db, char_id, now).await.map_err(db_err)?;
+    Ok(infinity_storage::dao::exploration::polarization::for_endpoint(db, char_id, site, now)
+        .await.map_err(db_err)?.map(|until| (until, POLARIZATION_SECS)))
 }
 /// wormholeMgr.WormholeJump(wormholeID): through to the other side, next to its K162.
 pub(super) async fn wormhole_jump(c: &mut Client, wormhole_id: i64) -> CallResult {
@@ -427,7 +433,7 @@ pub(super) async fn wormhole_jump(c: &mut Client, wormhole_id: i64) -> CallResul
     if gap > WORMHOLE_JUMP_RANGE {
         return Err(CallError::User { msg: messages::MSG_NOT_CLOSE_ENOUGH_TO_JUMP.into(), dict: vec![("maxdist".into(), Value::Int(WORMHOLE_JUMP_RANGE as i64))] });
     }
-    if polarization(char_id, wormhole_id).is_some() {
+    if polarization(&c.db, char_id, wormhole_id).await?.is_some() {
         return Err(notify_error(messages::WORMHOLE_POLARIZED_FOR_SHIP));
     }
     // The far side: its K162 (or the hole this K162 answers) goes into space now.

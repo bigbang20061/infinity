@@ -1,5 +1,6 @@
 //! Closed GM mission selection and missing-cargo settlement.
 //! Game mission and item rows remain authoritative; encounter preflight and clearing stay upper.
+//! Objective intervention marks the exact accepted mission as GM in the goods transaction.
 use super::{Agent, Mission, Kind, STATE_ACCEPTED, inventory::MissionInventory};
 use infinity_storage::{transaction::TransactionContext, dao::items::loading::ItemQuery};
 use infinity_service::{call::{db_err, CallError}, identity::Identity, outbox::OperationSink};
@@ -40,7 +41,7 @@ pub fn requirements<'a>(missions: &[Mission], agent: impl Fn(i64) -> Option<&'a 
 
 /// Caller holds the economy lock through dispatch and its final tracker publication.
 /// The returned future stays Send even when post-commit dispatch borrows a live client.
-pub fn satisfy_goods<'db, 'sde, C, O, D, DFut>(db: &'db C, sde: &'sde Arc<Sde>, identity: Identity, goods: BTreeMap<(i64, i32), i64>, clears: Vec<(i64, i64)>, dispatch: D) -> impl Future<Output = Result<(), CallError>> + Send + use<'db, 'sde, C, O, D, DFut>
+pub fn satisfy_goods<'db, 'sde, C, O, D, DFut>(db: &'db C, sde: &'sde Arc<Sde>, identity: Identity, goods: BTreeMap<(i64, i32), i64>, clears: Vec<(i64, i64)>, missions: Vec<(i64, i32, Option<i64>)>, dispatch: D) -> impl Future<Output = Result<(), CallError>> + Send + use<'db, 'sde, C, O, D, DFut>
 where C: TransactionContext<O>, O: Default + MissionInventory + OperationSink<(i64, i64)>,
     D: FnOnce((), O) -> DFut + Send, DFut: Future<Output = Result<(), CallError>> + Send {
     async move {
@@ -51,7 +52,13 @@ where C: TransactionContext<O>, O: Default + MissionInventory + OperationSink<(i
             let sde = sde.clone();
             let goods = goods.clone();
             let clears = clears.clone();
+            let missions = missions.clone();
             Box::pin(async move {
+                for (agent, mission, accepted_at) in missions {
+                    if infinity_storage::dao::missions::mark_gm_completion(tx, me, agent, mission, accepted_at, STATE_ACCEPTED).await.map_err(db_err)? == 0 {
+                        return Err(infinity_service::call::notify_error(messages::MISSION_DELIVER_TO_STATION_HANGAR));
+                    }
+                }
                 for clear in clears { outbox.operation(clear); }
                 for ((station, type_id), qty) in goods {
                     let cargo_ship = if docked == Some(station) { ship } else { 0 };

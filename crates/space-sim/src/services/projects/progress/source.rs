@@ -2,6 +2,8 @@
 //! Mirrors the corporation contribution method filters, not notification/GM events.
 //! Event-time organization is retained; current membership never repairs missing
 //! provenance. Combat actions remain separate through policy caps and aggregation.
+//! Natural militia completions count once per site/pilot and filter by the original
+//! owner; generic LP accepts only positive mission and taxed militia earnings.
 use std::collections::BTreeMap;
 use infinity_core::binary_amount::BinaryAmount;
 use infinity_service::facts::{FactContext, FactOrigin, LoyaltyReason};
@@ -18,6 +20,7 @@ pub(super) const KINDS: &[&str] = &[
     "CombatActionsApplied", "NpcDestroyed", "OreMined", "ManufacturingInstalled",
     "PlayerKillCredited", "SignatureResolved", "WreckSalvaged", "LoyaltyPointsEarned", "LossSettled",
     "GasHarvested", "ContainerHacked", "WarpScrambleApplied", "EverMarksEarned", "DailyGoalCompleted", "StargateJumped",
+    "FactionWarfareComplexCaptured", "FactionWarfareComplexDefended",
 ];
 #[derive(Clone, Debug)]
 pub(super) enum Amount {
@@ -81,7 +84,12 @@ pub(super) fn map(envelope: &EventEnvelope, sde: &Sde) -> Result<Vec<SourceFact>
     }
     let metadata = envelope.event.resource_metadata()
         .or_else(|| crate::lua::events::combat::metadata(&envelope.event))
-        .or_else(|| crate::lua::events::goals::metadata(&envelope.event));
+        .or_else(|| crate::lua::events::goals::metadata(&envelope.event))
+        .or_else(|| match &envelope.event {
+            GameEvent::FactionWarfareComplexCaptured { occurred_at, context, .. }
+            | GameEvent::FactionWarfareComplexDefended { occurred_at, context, .. } => Some((*occurred_at, context)),
+            _ => None,
+        });
     let stored: FactContext = serde_json::from_str(&envelope.context).map_err(|error| Error::from(anyhow::Error::from(error)))?;
     let context = if let Some((at, context)) = metadata {
         if stored != *context || envelope.occurred_at != at { return Err(invalid()); }
@@ -101,7 +109,13 @@ pub(super) fn map(envelope: &EventEnvelope, sde: &Sde) -> Result<Vec<SourceFact>
             let Some(actor) = char_id else { return Ok(Vec::new()); };
             if source.character_id.is_some_and(|id| id != *actor) || source.corporation_id.is_some_and(|id| Some(id) != corporation) { return Err(invalid()); }
             entity(&mut fields, sde, target);
-            let method = match action_kind { CombatActionKind::Damage => Method::DamageShip, CombatActionKind::RemoteRepair => Method::RemoteRepairShield };
+            let method = match action_kind {
+                CombatActionKind::Damage => Method::DamageShip,
+                CombatActionKind::RemoteRepair => Method::RemoteRepairShield,
+                CombatActionKind::CapacitorTransfer | CombatActionKind::CapacitorLeech | CombatActionKind::CapacitorNeutralization
+                | CombatActionKind::TargetedJam | CombatActionKind::SensorDamp | CombatActionKind::StasisWeb | CombatActionKind::TargetPaint
+                | CombatActionKind::WarpDisruption | CombatActionKind::WarpScramble | CombatActionKind::TrackingDisruption => return Ok(Vec::new()),
+            };
             let actions: Vec<_> = actions.iter().map(|action| Action { at: action.occurred_at, amount: Amount::Layers(action.amounts.clone()) }).collect();
             if *action_kind == CombatActionKind::RemoteRepair {
                 let armor = projected(*actor, corporation, Method::RemoteRepairArmor, fields.clone(), actions.clone());
@@ -141,6 +155,18 @@ pub(super) fn map(envelope: &EventEnvelope, sde: &Sde) -> Result<Vec<SourceFact>
             entity(&mut fields, sde, victim);
             (*char_id, Method::DestroyPlayerShip, one(*occurred_at))
         }
+        GameEvent::FactionWarfareComplexCaptured { char_id, site_id, archetype, system_id, previous_owner, occurred_at, .. }
+        | GameEvent::FactionWarfareComplexDefended { char_id, site_id, archetype, system_id, owner: previous_owner, occurred_at, .. } => {
+            let key = crate::db::outbox::SourceKey::canonical(envelope.event.kind(), format!("{site_id}:{char_id}"), 0);
+            if envelope.source_key != key.as_str() || envelope.ordinal != 0
+                || context.system_id != Some(*system_id) { return Err(invalid()); }
+            add(&mut fields, Filter::Faction, Some(*previous_owner));
+            add(&mut fields, Filter::Archetype, Some(*archetype));
+            let method = if matches!(&envelope.event, GameEvent::FactionWarfareComplexCaptured { .. }) {
+                Method::CaptureFacWarComplex
+            } else { Method::DefendFacWarComplex };
+            (*char_id, method, one(*occurred_at))
+        }
         GameEvent::SignatureResolved { char_id, signature_type, archetype, occurred_at, .. } => {
             add(&mut fields, Filter::SignatureType, Some(*signature_type));
             add(&mut fields, Filter::Archetype, *archetype);
@@ -151,7 +177,7 @@ pub(super) fn map(envelope: &EventEnvelope, sde: &Sde) -> Result<Vec<SourceFact>
             (*char_id, Method::SalvageWreck, one(*occurred_at))
         }
         GameEvent::LoyaltyPointsEarned { char_id, issuer_id, amount, reason, occurred_at, .. } => {
-            if *reason != LoyaltyReason::MissionReward { return Ok(Vec::new()); }
+            if !matches!(reason, LoyaltyReason::MissionReward | LoyaltyReason::FactionWarfare) { return Ok(Vec::new()); }
             add(&mut fields, Filter::Issuer, Some(*issuer_id));
             (*char_id, Method::EarnLoyaltyPoints, units(*occurred_at, *amount)?)
         }

@@ -2,6 +2,7 @@
 //! Reads current membership, docked presence, effective skills, shares and open market
 //! orders; the caller's settlement hook runs after full dissolution authorization,
 //! before membership writes. Law fencing and publication stay in the runtime adapter.
+//! Dissolution also retires militia state before the canonical member transfers.
 use super::*;
 use super::registry_members as members;
 use super::roles::potential_ceos;
@@ -68,6 +69,7 @@ where X: Executor + ?Sized, E: runtime::GovernanceEffects, S: From<CallError> + 
     let audience = infinity_storage::dao::characters::members::active_ids(tx, corp).await.map_err(db_err)?;
     settle(tx, outbox).await?;
     mark_written();
+    crate::facwar::organizations::retire_in(tx, outbox, corp).await?;
     registry::close_corp(tx, corp).await.map_err(db_err)?;
     notifications::liquidation(tx, outbox, &audience, corp).await?;
     audit::event(tx, me, me, corp, audit::CEASED_CEO, now).await?;

@@ -1,12 +1,17 @@
 //! Read-only inspection of actor-owned state before unloading a system.
 //! This server-side lifecycle check uses the SDE and in-memory ballpark, not a client API.
 //! Worker, mailbox, cross-system and combat checkpoint state are checked separately.
+//! Restorable faction-warfare scenes share the final snapshot; pending occupation
+//! and capture workers still block stop, and surviving NPCs retain sleep checks.
 
 use super::*;
 
 impl System {
     pub(crate) fn unload_blocked(&self) -> Option<&'static str> {
+        if self.starbases_pending() { return Some("starbase_pending"); }
+        if self.structures_pending() { return Some("structure_pending"); }
         if self.abyssal.is_some() { return Some("abyssal_room"); }
+        if let Some(reason) = self.ess_unload_blocked() { return Some(reason); }
         if !self.pilots.is_empty() { return Some("pilots"); }
         if self.observers.keys().any(|&client| self.observer_token(client).is_some()) { return Some("observers"); }
         if self.balls.values().any(|ball| ball.char_id.is_some()) { return Some("character_ball"); }
@@ -16,6 +21,7 @@ impl System {
         if !self.destiny_flush_acks.is_empty() { return Some("destiny_flush"); }
         if self.delivery_batching { return Some("notifications"); }
         if !self.pending_uncloak.is_empty() { return Some("pending_uncloak"); }
+        if let Some(reason) = self.facwar_unload_blocked() { return Some(reason); }
         // Only one exact, marked, quiescent NPC cohort may exempt the four
         // NPC-owned blockers below; any other group, record or ball keeps the
         // strict original refusal.
@@ -32,7 +38,9 @@ impl System {
         if !self.compressors.is_empty() { return Some("compressors"); }
         if crate::services::effects::heat::active(&self.heat) { return Some("heat"); }
         if !self.gm_previews.is_empty() { return Some("gm_previews"); }
-        if self.actor_combat.keys().any(|item| !npc_cohort && !self.deployable_clean(*item)) { return Some("actor_combat"); }
+        if self.actor_combat.keys().any(|item| !npc_cohort && !self.deployable_clean(*item)
+            && !self.ball(*item).is_some_and(|ball| self.customs_clean(ball))
+            && !self.facwar_restorable_combat(*item)) { return Some("actor_combat"); }
         let Some(sde) = self.sde() else { return Some("unsupported_scene"); };
         if !sde.map.is_public_system(self.id) { return Some("unsupported_scene"); }
         // Any sealed claim (Claimed, parked or unknown) blocks unload even
@@ -48,6 +56,11 @@ impl System {
             !celestial && self.rock_type(ball.id).is_none() && !(npc_cohort && self.brains.contains_key(&ball.id))
                 && !self.npc_wreck_discardable(ball.id) && !self.deployable_clean(ball.id)
                 && !self.dungeon_object_restorable(ball)
+                && !self.ess_restorable(ball)
+                && !self.facwar_restorable_ball(ball.id)
+                && !self.starbase_clean(ball)
+                && !self.structure_clean(ball)
+                && !self.customs_clean(ball)
         }) || self.rocks.keys().any(|id| self.rock_type(*id).is_none()) {
             return Some("dynamic_ball");
         }
@@ -58,7 +71,7 @@ impl System {
     /// its initial SetState; a closed channel counts until the regular prune.
     /// This is deliberately stricter than the manual `unload_blocked` reason.
     pub(in crate::space) fn unload_occupied(&self) -> bool {
-        !self.pilots.is_empty() || !self.observers.is_empty()
+        !self.pilots.is_empty() || !self.observers.is_empty() || !self.disconnects.is_empty()
     }
 }
 

@@ -1,9 +1,10 @@
 //! Run lifecycle and retained sampled-plan reads; no static definitions are copied.
+//! Birth provenance shares this same row write/read; old NULL is never backfilled.
 use crate::{Error, Executor};
 use super::types::{Origin, Run, RunState};
 use tokio_postgres::Row;
 
-const COLUMNS: &str = "run_id,generation,revision,owner_id,mode_id,tier,weather,content_version,content_digest,sampled_plan::text AS sampled_plan,origin_system_id,origin_x,origin_y,origin_z,created_at,entrance_expires_at,duration,started_at,deadline,entrance_open,state,finished_at";
+const COLUMNS: &str = "run_id,generation,revision,owner_id,mode_id,tier,weather,content_version,content_digest,sampled_plan::text AS sampled_plan,origin_system_id,origin_x,origin_y,origin_z,created_at,entrance_expires_at,duration,started_at,deadline,entrance_open,state,finished_at,fact_origin";
 fn from_row(r: &Row) -> Result<Run, Error> {
     let plan: String = r.try_get("sampled_plan")?;
     Ok(Run {
@@ -15,13 +16,14 @@ fn from_row(r: &Row) -> Result<Run, Error> {
         created_at:r.try_get("created_at")?, entrance_expires_at:r.try_get("entrance_expires_at")?, duration:r.try_get("duration")?,
         started_at:r.try_get("started_at")?, deadline:r.try_get("deadline")?, entrance_open:r.try_get("entrance_open")?,
         state:RunState::parse(r.try_get("state")?)?, finished_at:r.try_get("finished_at")?,
+        fact_origin:r.try_get("fact_origin")?,
     })
 }
 /// Deployment freezes the plan and complete eligible list in the caller's transaction.
 /// Keys, three rooms, three leases, objects and members must be inserted before commit.
 pub async fn insert(ex: &(impl Executor + ?Sized), r: &Run) -> Result<(), Error> {
     let plan = r.sampled_plan.to_string();
-    ex.execute("INSERT INTO game.abyssal_runs(run_id,generation,revision,owner_id,mode_id,tier,weather,content_version,content_digest,sampled_plan,origin_system_id,origin_x,origin_y,origin_z,created_at,entrance_expires_at,duration,started_at,deadline,entrance_open,state,finished_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)", &[&r.run_id,&r.generation,&r.revision,&r.owner_id,&r.mode_id,&r.tier,&r.weather,&r.content_version,&r.content_digest,&plan,&r.origin.system_id,&r.origin.x,&r.origin.y,&r.origin.z,&r.created_at,&r.entrance_expires_at,&r.duration,&r.started_at,&r.deadline,&r.entrance_open,&r.state.as_str(),&r.finished_at]).await?;
+    ex.execute("INSERT INTO game.abyssal_runs(run_id,generation,revision,owner_id,mode_id,tier,weather,content_version,content_digest,sampled_plan,origin_system_id,origin_x,origin_y,origin_z,created_at,entrance_expires_at,duration,started_at,deadline,entrance_open,state,finished_at,fact_origin) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)", &[&r.run_id,&r.generation,&r.revision,&r.owner_id,&r.mode_id,&r.tier,&r.weather,&r.content_version,&r.content_digest,&plan,&r.origin.system_id,&r.origin.x,&r.origin.y,&r.origin.z,&r.created_at,&r.entrance_expires_at,&r.duration,&r.started_at,&r.deadline,&r.entrance_open,&r.state.as_str(),&r.finished_at,&r.fact_origin]).await?;
     Ok(())
 }
 pub async fn get(ex: &(impl Executor + ?Sized), run: i64) -> Result<Option<Run>, Error> {

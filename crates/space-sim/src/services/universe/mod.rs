@@ -8,21 +8,14 @@
 
 use infinity_service::call::{db_err, Call, CallError, CallResult}; use infinity_service::values::row;
 use crate::client::Client;
-use infinity_core::consts::{CORPORATION_TYPE_NPC, CORPORATION_UNLIMITED_MEMBER_LIMIT, CORP_DIVISION_NAME_COUNT, FACTION_AMARR, FACTION_CALDARI, FACTION_GALLENTE, FACTION_MINMATAR};
+use infinity_core::consts::{CORPORATION_TYPE_NPC, CORPORATION_UNLIMITED_MEMBER_LIMIT, CORP_DIVISION_NAME_COUNT};
 use marshal::Value;
 
-/// Faction warfare warzones: (warzoneID, the two factions fighting over it).
-pub(super) const WARZONES: &[(i64, [i64; 2])] = &[
-    (1, [FACTION_AMARR, FACTION_MINMATAR]), // Amarr Empire / Minmatar Republic
-    (2, [FACTION_CALDARI, FACTION_GALLENTE]), // Caldari State / Gallente Federation
-];
 
 /// Server default NPC corporation shares in public corporation information.
 const NPC_CORPORATION_SHARES: i64 = 1000;
 /// Client corporation row: optional logo shape, colour and typeface fields.
 const CORP_LOGO_FIELDS: usize = 7;
-/// Server default maximum dynamic resource output.
-pub(super) const DYNAMIC_RESOURCE_MAX_OUTPUT: f64 = 2.0;
 
 /// Public corporation row consumed by eve/client/script/ui/shared/neocom/corporation.
 const CORP_HEADER: &[&str] = &[

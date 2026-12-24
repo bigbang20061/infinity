@@ -43,7 +43,9 @@ where C: TransactionContext<O> + TransactionContext<()>, O: Default + runtime::G
         },
         "DeclareWarAgainst" => Err(notify_error(messages::wars::AGGRESSIVE_UNAVAILABLE)),
         "CharGetAllyBaseCost" => Ok(Value::Int(0)),
-        "SetStructureReinforceDefault" | "RegisterNewAcceptStructureSettings" => Err(notify_error(messages::structures::UNAVAILABLE)),
+        "GetStructureReinforceDefault" | "SetStructureReinforceDefault" |
+        "DoesMyCorpAcceptStructures" | "RegisterNewAcceptStructureSettings" =>
+            super::structure_defaults::execute(db, me, governance_bound, call).await,
         "GetPendingAutoKicks" => db.transaction(
             |tx, _: &mut ()| Box::pin(async move {
                 if !is_player_corp(governance_bound)

@@ -1,7 +1,7 @@
 //! Corporation militia whitelist methods for `fwCharacterEnlistmentMgr`.
 //! Mirrors the corporation window enlistment calls and `facwarCommon` faction list.
 //! Player corporation whitelists use `game.corp_enlistment_factions` and require a director or CEO to edit; NPCs allow all factions.
-//! Direct enlistment and leaving are refused; militia enlistment is not modelled.
+//! Direct membership is handled by the runtime adapter through the shared facwar rules.
 
 use infinity_service::call::{db_err, notify_error, Call, CallResult}; use infinity_service::corporation::has as has_role_or_is_ceo;
 use crate::mail::runtime::{Context, CommunicationRuntime};
@@ -68,7 +68,6 @@ pub async fn dispatch<C: TransactionContext<R::Outbox>, R: CommunicationRuntime>
             allowed_factions(c, corp).await
         }
         "SetMyCorpAllowedEnlistmentFactions" => set_allowed_factions(c, call).await,
-        "CreateMyDirectEnlistment" | "RemoveMyDirectEnlistment" => Err(notify_error(messages::faction_warfare::UNAVAILABLE)),
         _ => return None,
     })
 }

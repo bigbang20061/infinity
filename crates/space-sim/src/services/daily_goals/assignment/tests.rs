@@ -25,8 +25,8 @@ async fn real_host_assigns_thirteen_once_under_concurrent_ensure() {
     let version = format!("assignment-test-{id}");
     let root = std::env::temp_dir().join(format!("daily-assignment-{id}"));
     std::fs::create_dir_all(root.join("content/daily_goals/data")).unwrap();
-    let registration = include_str!("../../../../lua/daily_goals.lua").replace("content_version = \"1\"", &format!("content_version = \"{version}\""));
-    let data = include_str!("../../../../lua/content/daily_goals/data/daily_goals.json").replacen("\"version\": \"1\"", &format!("\"version\": \"{version}\""), 1);
+    let registration = include_str!("../../../../lua/daily_goals.lua").replace("content_version = \"3\"", &format!("content_version = \"{version}\""));
+    let data = include_str!("../../../../lua/content/daily_goals/data/daily_goals.json").replacen("\"version\": \"3\"", &format!("\"version\": \"{version}\""), 1);
     std::fs::write(root.join("daily_goals.lua"), registration).unwrap();
     std::fs::write(root.join("content/daily_goals/policy.lua"), include_bytes!("../../../../lua/content/daily_goals/policy.lua")).unwrap();
     std::fs::write(root.join("content/daily_goals/data/daily_goals.json"), data).unwrap();

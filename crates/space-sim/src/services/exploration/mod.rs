@@ -10,9 +10,10 @@
 //! connection through the ship-transfer checkpoint: effective resident fitted
 //! mass, both endpoint budgets or collapse, and ship/character location commit
 //! together. Expiry and cold endpoint publication use the same connection gate.
-//! Polarization, endpoint slims and scanner removals publish only after commit;
-//! polarization remains transient across restart. Wormhole mass regeneration
-//! is not modeled. Unfinished NPC groups may sleep in process;
+//! Polarization persists in `game.wormhole_polarizations` in that transaction;
+//! endpoint slims and scanner removals publish only after commit. Expired
+//! polarization is cleaned lazily. Wormhole mass regeneration is not modeled.
+//! Unfinished NPC groups may sleep in process;
 //! their wave callbacks survive without replaying already-started encounters.
 //! Activity dungeons retain their UUID, room admission, complete wave plans and
 //! committed dead identities in the instance ledger. Their ordinary loot draw
@@ -82,6 +83,7 @@ mod landing;
 mod persistence;
 use persistence::*;
 pub(crate) mod dungeons;
+pub(crate) mod facwar;
 
 use generation::*;
 use scanning::*;
@@ -162,7 +164,6 @@ const POLARIZATION_SECS: i64 = 300;
 const PROBE_RECOVERY_DELAY_MS: u64 = 2000;
 /// Sites sit this far off a planet (m).
 const SITE_OFFSET: (f64, f64) = (8_000_000.0, 30_000_000.0);
-
 
 fn pick<T: Clone>(items: &[T]) -> Option<T> {
     (!items.is_empty()).then(|| items[(rand01() * items.len() as f64) as usize % items.len()].clone())
@@ -282,9 +283,6 @@ struct State {
     scanned: HashSet<(i64, i64)>,
     /// (character, system) -> result IDs last reported, for absentTargets.
     reported: HashMap<(i64, i64), HashSet<String>>,
-    /// (character, connection) -> polarization end (FILETIME); a connection is keyed by
-    /// the lower site ID of its two ends.
-    polarized: HashMap<(i64, i64), i64>,
     /// Weak connection gates let completed connections release their mutex.
     wormhole_gates: HashMap<i64, std::sync::Weak<tokio::sync::Mutex<()>>>,
     /// Asteroid belts whose rats are in space or that were cleared recently (belt_rats).
@@ -314,9 +312,6 @@ struct SystemInfo {
     region: i64,
     class: i64,
 }
-
-
-
 /// Sites and mission sites are placed clear of planets' surfaces; ones made before that
 /// (measured from the centre, so inside large planets) are moved out at startup, with
 /// their scan overlay positions and any asteroids.
@@ -557,7 +552,7 @@ pub(super) async fn warp_to_scan(c: &mut Client, target: &str, min_range: f64, o
         return super::ship::warp_destination(&infinity_service::identity::Identity::from_session(&c.session), &c.db, &c.world, c.session.int("solarsystemid"), order, crate::space::system::warp::WarpDestination::Ordinary { point: site.pos, object_radius: Some(3000.0), min_range }, None, Value::Dict(vec![])).await;
     }
     let on_exit = landing::callback(&c.db, &c.world, c.login.user_id, char_id, site.id, None)?;
-    let point = if site.run.instance.is_some() {
+    let point = if facwar::owns(&site) { facwar::landing_position(&site, false)? } else if site.run.instance.is_some() {
         let definition = dungeons::definition(&site)?;
         let arrival = definition.room(definition.entry).ok_or_else(|| CallError::Internal(anyhow::anyhow!("activity entry room missing")))?.arrival;
         std::array::from_fn(|axis| site.pos[axis] + arrival[axis])
@@ -618,10 +613,12 @@ async fn set_container_state_locked(
 /// A won hack: the container opens to its hacker, and once every container of the site
 /// is open the site winds down.
 pub(super) async fn container_hacked(db: &Db, world: &Arc<World>, container: i64, char_id: i64, context: FactContext) -> Result<(), CallError> {
-    let Some((site_id, system)) = state().sites.values()
-        .find(|s| s.containers.as_ref().is_some_and(|c| c.contains(&container))).map(|s| (s.id, s.system)) else {
+    let Some(site) = state().sites.values()
+        .find(|s| s.containers.as_ref().is_some_and(|c| c.contains(&container))).cloned() else {
         return Ok(());
     };
+    let (site_id, system) = (site.id, site.system);
+    let (context, present, hull_present, at) = dungeons::hack_snapshot(world, site, char_id, context).await?;
     let admission = world.admission(system).map_err(db_err)?;
     let _trading = infinity_economy::market::lock().await;
     admission.check().map_err(db_err)?;
@@ -630,6 +627,7 @@ pub(super) async fn container_hacked(db: &Db, world: &Arc<World>, container: i64
     db.transaction(
         move |tx, outbox: &mut Outbox<Completion>| {
             let mut context = context.clone();
+            let present = present.clone();
             Box::pin(async move {
                 let Some(site) = infinity_storage::dao::exploration::claim_hacked_container(tx, site_id, container).await.map_err(db_err)? else {
                     return Ok(());
@@ -641,19 +639,20 @@ pub(super) async fn container_hacked(db: &Db, world: &Arc<World>, container: i64
                 };
                 let target = infinity_storage::dao::items::loading::load_items(tx, infinity_storage::dao::items::loading::ItemQuery::Id(container)).await.map_err(db_err)?
                     .into_iter().next().ok_or_else(|| CallError::Internal(anyhow::anyhow!("hack target missing")))?;
-                let org = infinity_storage::dao::characters::members::organization(tx, char_id).await.map_err(db_err)?;
-                context.corporation_id = org.as_ref().map(|o| o.corporation_id);
-                context.alliance_id = org.and_then(|o| o.alliance_id);
                 context.system_id = Some(site.system);
-                if let Some(ship) = context.ship_id {
-                    context.ship_type_id = infinity_storage::dao::items::loading::load_items(tx, infinity_storage::dao::items::loading::ItemQuery::Id(ship)).await.map_err(db_err)?.first().map(|item| item.type_id);
-                }
                 outbox.event(crate::lua::events::GameEvent::ContainerHacked {
                     char_id, container_id: container, container_type: target.type_id, site_id,
-                    archetype: site.archetype, hack_kind: kind, occurred_at: filetime_now(), context,
+                    archetype: site.archetype, hack_kind: kind, occurred_at: at, context,
                 });
                 infinity_storage::dao::exploration::set_container_owner(tx, container, char_id).await.map_err(db_err)?;
                 infinity_storage::dao::exploration::add_successful_participants(tx, site_id, &[char_id]).await.map_err(db_err)?;
+                if hull_present {
+                    let contribution = crate::lua::events::achievements::SiteContribution {
+                        character_id: char_id, container_id: container, occurred_at: at, context, present_at_terminal: false, terminal_admission_at: None,
+                    };
+                    let contribution = serde_json::to_string(&contribution).map_err(|error| CallError::Internal(error.into()))?;
+                    infinity_storage::dao::exploration::add_successful_hack(tx, site_id, &contribution).await.map_err(db_err)?;
+                }
                 let site = site_from_row(site);
                 let site_kind = match kind {
                     HackKind::Data => infinity_service::facts::SiteKind::Data,
@@ -661,7 +660,7 @@ pub(super) async fn container_hacked(db: &Db, world: &Arc<World>, container: i64
                 };
                 // The retained content rule and durable original membership
                 // prove All/Any/ObjectKeys in this successful hack transaction.
-                dungeons::complete_in(tx, outbox, &site, site_kind, filetime_now()).await?;
+                dungeons::complete_in(tx, outbox, &site, site_kind, filetime_now(), &present, Some(at)).await?;
                 outbox.operation(Completion::Open(site));
                 Ok(())
             })
@@ -698,7 +697,10 @@ pub(super) async fn gm_wormhole(c: &mut Client) -> Result<String, CallError> {
     let (Some(system), Some(char_id)) = (c.session.int("solarsystemid"), c.session.int("charid")) else { return Err(gm_error(messages::GM_UNDOCK_FIRST)) };
     ensure_loaded(&c.db, &c.world, system).await?;
     ensure_static_exit(&c.db, &c.world, system).await?;
-    let mut here: Vec<Site> = system_sites(system).into_iter().filter(|s| s.wormhole.is_some() && polarization(char_id, s.id).is_none()).collect();
+    let mut here = Vec::new();
+    for site in system_sites(system).into_iter().filter(|s| s.wormhole.is_some()) {
+        if polarization(&c.db, char_id, site.id).await?.is_none() { here.push(site); }
+    }
     here.sort_by_key(|s| !s.wormhole.as_ref().is_some_and(|w| (7..=9).contains(&w.dest_class)));
     let site = match here.into_iter().next() {
         Some(s) => s,

@@ -1,6 +1,6 @@
 -- Corporation project requests share one request-bound read or commit authority.
 register.content {
-    key = "corporation_projects", schema_version = 1, content_version = "1",
+    key = "corporation_projects", schema_version = 1, content_version = "2",
     datasets = {}, state_schema = "corporation_projects_v1",
     operations = { "Create", "Match" }, progress_rules = {},
 }

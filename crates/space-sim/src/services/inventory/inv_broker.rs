@@ -44,6 +44,16 @@ pub(super) async fn broker(c: &mut Client, call: &Call<'_>) -> Option<CallResult
                     crate::space::system::npc_wrecks::NpcWreckLookup::Absent => {}
                 }
             }
+            match crate::services::customs::bays::bind(c, id).await {
+                Ok(true) => return Some(Ok(c.bind(INVENTORY, Value::tuple([Value::Int(id)])))),
+                Err(error) => return Some(Err(error)),
+                Ok(false) => {}
+            }
+            match crate::services::starbases::bind(c, id).await {
+                Ok(true) => return Some(Ok(c.bind(INVENTORY, Value::tuple([Value::Int(id)])))),
+                Err(error) => return Some(Err(error)),
+                Ok(false) => {}
+            }
             if super::super::trade::is_trade_container(id) {
                 return Some(Err(notify_error(messages::trade::TRADE_CONTAINER_RESERVED)));
             }

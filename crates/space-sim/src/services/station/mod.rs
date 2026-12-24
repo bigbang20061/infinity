@@ -21,6 +21,8 @@ mod station_svc;
 mod jump_timers;
 mod macho_net;
 mod chat_authentication_service;
+mod corp_station_mgr;
+pub(crate) mod standings;
 
 pub(super) async fn root(c: &mut Client, call: &Call<'_>) -> Option<CallResult> {
     match call.service {
@@ -38,6 +40,7 @@ pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> Option<CallResult> {
         "map" => map::dispatch(c, call).await,
         "activityMgr" => activity_mgr::dispatch(c, call).await,
         "stationSvc" => station_svc::dispatch(c, call).await,
+        "corpStationMgr" => corp_station_mgr::dispatch(c, call).await,
         "jumpTimers" => jump_timers::dispatch(c, call).await,
         _ => None,
     }

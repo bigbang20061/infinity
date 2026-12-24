@@ -541,6 +541,20 @@ async fn fitted_scramble_begin_records_one_illegal_offense() {
     let rights: i64 = scene.db.query_one("SELECT count(*)::bigint AS n FROM game.kill_rights WHERE from_id = $1 AND to_id = $2", &[&scene.f.target, &scene.f.source]).await.unwrap().get("n");
     assert_eq!(rights, scene.rights_before + 1, "the character target earned one kill right");
     assert!(crate::services::combat::groups_health::capacitor_snapshot(&scene.db, &scene.world, scene.system, scene.f.ship).await.unwrap().unwrap().level < before);
+    let checkpoint = scene.world.with(scene.system, |s| crate::space::snapshot::capture_fact_checkpoint(s).unwrap().unwrap()).await.unwrap();
+    let actions: Vec<_> = checkpoint.events().filter(|captured| matches!(&captured.event,
+        crate::lua::events::GameEvent::CombatActionsApplied { action_kind: crate::lua::events::combat::CombatActionKind::WarpScramble, .. })).collect();
+    assert_eq!(actions.len(), 1);
+    let action = &actions[0];
+    let crate::lua::events::GameEvent::CombatActionsApplied { source, target, module_id, actions, .. } = &action.event else { unreachable!() };
+    assert_eq!((source.item_id, target.item_id, *module_id), (scene.f.ship, scene.f.victim, Some(scene.f.module)));
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].amounts, [infinity_core::binary_amount::BinaryAmount::from_f64(1.0).unwrap(),
+        infinity_core::binary_amount::BinaryAmount::from_f64(0.0).unwrap(), infinity_core::binary_amount::BinaryAmount::from_f64(0.0).unwrap()]);
+    let key = crate::db::outbox::SourceKey::canonical(action.event.kind(), action.identity, action.ordinal);
+    scene.world.flush_positions().await.unwrap();
+    let stored = crate::dao::progress::source(&scene.db, "business", key.as_str()).await.unwrap().expect("durable scramble action");
+    assert_eq!(stored.event, action.event);
     finish_scene(scene).await;
 }
 

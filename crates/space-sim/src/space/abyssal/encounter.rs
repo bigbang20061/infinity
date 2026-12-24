@@ -11,12 +11,13 @@ pub(crate) fn first_action(s:&mut System,room:&mut Room,controller:i64) {
         .map(|(index,npc)|(room.npc_ids[index],npc.clone())).collect();
     let Some(world)=s.world.upgrade() else{return};
     let db=room.db.clone();let content=room.content.clone();let system=s.system_id();let run=room.run_id;let generation=room.generation;
+    let origin = Some(s.combat_fact_origin(controller));
     s.defer(async move {
         for (id,child) in children {
             let valid=world.with(system,move|s| s.abyssal.as_ref().is_some_and(|room|room.matches(run,generation)
                 && room.objects.get(&controller).is_some_and(|object|object.accepted_death_at.is_none()))).await.unwrap_or(false);
             if !valid {break}
-            if let Err(error)=crate::services::abyssal::encounter::spawn(&db,&world,system,id,child.type_id,child.position,&content).await {
+            if let Err(error)=crate::services::abyssal::encounter::spawn(&db,&world,system,id,child.type_id,child.position,&content,origin).await {
                 tracing::warn!(?error,id,"Abyss Vila child admission failed");break;
             }
             world.with(system,move|s| {

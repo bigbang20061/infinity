@@ -13,7 +13,8 @@
 //! are operator policies in the industry configuration. Blueprint and station-operation data
 //! comes from the immutable typed SDE.
 //! NPC facility tax settings are read-only; submitted cost and tax quotes are checked against
-//! the same configured tax and system index used for settlement.
+//! the configured rates plus the effective Alpha installer's additive 0.25% base-cost surcharge.
+//! Default Omega accounts and Omega grace periods have no clone surcharge.
 //! Deadlines in game.jobs persist readiness across restarts; delivery remains explicit.
 //! Structures and reactions are not supported.
 //! Legacy jobs whose blueprint was already missing or moved before custody prevention

@@ -6,7 +6,9 @@
 //!
 //! `is_public_system` and `public_systems` expose public solar-system
 //! membership: a static-map member inside the client's known-space or wormhole
-//! ID ranges. The raw `systems` view keeps every row.
+//! ID ranges. The raw `systems` view keeps every row. Native `systems.disable`
+//! is retained separately: `is_enabled_system` requires an explicit false value;
+//! missing native data is unknown, not enabled. Public membership is unchanged.
 //! Normalized system, celestial, NPC station and NPC owner names are indexed at
 //! startup from native English/Chinese labels and map naming inputs. Exact names
 //! precede unique partial matches; punctuation and whitespace separate words.
@@ -27,6 +29,8 @@ pub struct SolarSystem {
     pub region_id: Option<i64>,
     pub faction_id: Option<i64>,
     pub security: Option<f64>,
+    /// Native `systems.disable`; absent source data remains unknown.
+    pub disabled: Option<bool>,
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub z: Option<f64>,
@@ -151,6 +155,10 @@ impl Map {
         Ok(Self { systems, regions, constellations, stargates, stations, celestials, system_index, location_names, region_index, constellation_index, stargate_index, station_index, celestial_index, system_celestials, owner_stations, jumps: adjacency, station_standing_restrictions })
     }
     pub fn system(&self, id: i64) -> Option<&SolarSystem> { self.system_index.get(&id).map(|&i| &self.systems[i]) }
+    /// Whether the native static data explicitly enables this map member.
+    pub fn is_enabled_system(&self, id: i64) -> bool {
+        self.system(id).is_some_and(|system| system.disabled == Some(false))
+    }
     /// Resolve an ID, normalized exact name, or unique partial name.
     /// `Err` denotes ambiguity; `Ok(None)` denotes no matching system.
     pub fn find_system(&self, text: &str) -> Result<Option<&SolarSystem>, SystemNameAmbiguous> {

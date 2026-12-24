@@ -77,7 +77,7 @@ impl Host {
     /// Retained-policy handle for prepared consumers and this host's own
     /// publication notification: the same catalogue plus the reload guard.
     pub(crate) fn policies(&self) -> super::RetainedPolicies {
-        super::RetainedPolicies { catalogue: self.catalogue.clone(), reload: self.reload.clone() }
+        super::RetainedPolicies { catalogue: self.catalogue.clone(), reload: Some(self.reload.clone()) }
     }
 
     pub(crate) fn admit(&self, policy: &super::content::PinnedPolicy) -> Result<super::content::OwnedAdmission, super::content::AdmissionError> {

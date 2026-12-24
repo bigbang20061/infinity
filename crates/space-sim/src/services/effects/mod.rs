@@ -56,7 +56,7 @@ pub(in crate::services) mod salvage;
 mod targeting;
 pub(crate) mod repair;
 mod mining;
-mod capacitor;
+pub(in crate::services) mod capacitor;
 pub(crate) mod npc_capacitor;
 pub(crate) mod npc_repair;
 pub(crate) mod ecm;

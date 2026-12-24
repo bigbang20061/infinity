@@ -35,7 +35,11 @@
 //! Rapid licences and Alpha clone caps are read once from native skill catalogues;
 //! published licence prerequisites are closed and validated before Sde is published.
 //! Space-agent metadata is validated against loaded types, systems and dogma agentID.
+//! Authored random-jump pools are compiled once against the loaded live map and types;
+//! extraction uses former K-space neighbour centroids, not relocated Pochven coordinates.
+//! ESS reserve keys and authored regional eligibility are validated once at startup.
 pub(crate) mod agents_in_space;
+mod facwar;
 pub(crate) mod rapid_licences;
 pub(crate) mod clone_grades;
 pub(crate) mod characters;
@@ -56,6 +60,7 @@ pub(crate) mod localization;
 pub(crate) mod lp_offers;
 pub(crate) mod map;
 pub(crate) mod missions;
+mod planetary;
 pub(crate) mod prices;
 pub(crate) mod rookie_fits;
 pub(crate) mod repairable_ship;
@@ -66,6 +71,8 @@ pub(crate) mod skill_plans;
 pub(crate) mod sovereignty;
 pub(crate) mod soul_bound;
 pub(crate) mod crimewatch;
+mod starbases;
+mod structures;
 pub(crate) mod store;
 pub(crate) mod super_weapons;
 pub(crate) mod types;
@@ -120,6 +127,19 @@ pub async fn load(db: &Db) -> anyhow::Result<Sde> {
             contribution_methods::load(db),
             dbuff::load(db),
         )?;
+        let facwar = facwar::load(db, &map).await?;
+        let planetary = planetary::load(db, &types, &dogma).await?;
+        let starbases = starbases::load(db, &types).await?;
+        let structures = structures::load(db, &types, &dogma).await?;
+        let random_jump = infinity_sde::random_jump::Pools::from_json(
+            include_str!("../services/random_jump/pools.json"), &map, &types, &typelists,
+        )?;
+        let ess = infinity_sde::ess::Ess::from_rows(
+            infinity_storage::dao::sde::ess::load(db).await?,
+            &map,
+            &types,
+            include_str!("../../content/ess_quadrants.json"),
+        )?;
         let repairable_ship = repairable_ship::load(db, &types, &industry, &compression).await?;
         let soul_bound = soul_bound::load(db, &types).await?;
         let rapid_licences = rapid_licences::load(db, &types, &skill_plans).await?;
@@ -141,6 +161,6 @@ pub async fn load(db: &Db) -> anyhow::Result<Sde> {
         let achievement_policy = crate::lua::content::achievement_progression::compile(&achievements, &types, &map, &character_titles)
             .map_err(|error| error.context("loading achievement progression policy"))?;
         tracing::info!(target: "infinity_server::sde", types = types.len(), dogma_attributes = dogma.attribute_count(), dogma_effects = dogma.effect_count(), systems = map.systems().count(), stations = map.stations().count(), celestials = map.all_celestials().count(), factions = factions.len(), npc_corporations = npc_corporations.len(), localization = localization.len(), expert_systems = expert_systems.iter().count(), accounting_entries = accounting.iter().count(), elapsed_ms = started.elapsed().as_millis(), "SDE loaded");
-        Ok(Sde { achievements, achievement_policy, legacy_achievements, character_titles, contribution_methods, agents_in_space, types, crates, compression, sovereignty, sov_resources, crimewatch, space_components, dogma, dbuffs, dynamic_items, expert_systems, skill_plans, accounting, map, graphic_locations, factions, npc_corporations, corporation_roles, localization, wrecks, industry, store, ship_skins, missions, dungeons, characters, rookie_fits, typelists, prices, lp_offers, repairable_ship, super_weapons, soul_bound, rapid_licences, clone_grades })
+        Ok(Sde { achievements, achievement_policy, legacy_achievements, character_titles, contribution_methods, agents_in_space, types, crates, compression, sovereignty, sov_resources, crimewatch, space_components, dogma, dbuffs, dynamic_items, ess, expert_systems, facwar, skill_plans, accounting, map, graphic_locations, factions, npc_corporations, corporation_roles, localization, wrecks, industry, starbases, structures, store, ship_skins, missions, dungeons, characters, rookie_fits, typelists, random_jump, planetary, prices, lp_offers, repairable_ship, super_weapons, soul_bound, rapid_licences, clone_grades })
     }
 

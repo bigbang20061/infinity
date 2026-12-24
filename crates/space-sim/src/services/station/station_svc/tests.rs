@@ -45,7 +45,7 @@ fn full_i64_wire_and_required_fields() {
     let owner = wire(owner_row(&station(id)).unwrap());
     for key in ["stationID", "solarSystemID"] { assert_eq!(value_field(&owner, key), Some(&Value::Int(id))); }
     let system = SolarSystem { solar_system_id: id, name: None, constellation_id: None, region_id: None,
-        faction_id: None, security: None, x: None, y: None, z: None };
+        faction_id: None, security: None, disabled: Some(false), x: None, y: None, z: None };
     assert_eq!(value_field(&wire(system_row(&system)), "factionID"), Some(&Value::None));
     let system = SolarSystem { faction_id: Some(id), ..system };
     assert_eq!(value_field(&wire(system_row(&system)), "factionID"), Some(&Value::Int(id)));

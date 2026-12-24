@@ -8,3 +8,4 @@ pub const SPACE_AGENT_BOUND: &str = "请通过代理人链接请求跃迁，不�
 pub const SPACE_AGENT_PILOT: &str = "请先驾驶有效舰船进入太空。";
 pub const SPACE_AGENT_SYSTEM: &str = "请先前往代理人所在的星系。";
 pub const CAREER_AGENT_ARGUMENTS: &str = "请提供一个由正整数代理人编号组成的列表。";
+pub const ALPHA_AGENT_LEVEL: &str = "四级及以上代理人需要 Omega 克隆状态，Alpha 克隆无法与其对话或接取任务。";

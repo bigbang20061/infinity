@@ -1,4 +1,4 @@
-//! Real project progress from fourteen gameplay methods and two atomic refusals.
+//! Real project progress from fourteen gameplay methods and FW project admission.
 //! Goal requests use the original descriptor shapes; producer inputs and rewards
 //! are authored before dispatch. Canonical journal receipts, not injected events,
 //! drive the real prepared consumer and its private/public notice transports.
@@ -7,6 +7,7 @@ use super::gameplay::{Combat,Hull,Mining,Manufacture,InsuredLoss,CapsuleLoss,Sal
 use infinity_storage::dao::projects;
 use infinity_core::{binary_amount::rational,isk::IskAmount};
 use super::source_capture::SourceInput;
+mod warfare;
 
 /// Fill an explicitly unrestricted fixture matcher using the real descriptor.
 /// Lists contain one authored alternative; required matcher messages and oneof
@@ -232,7 +233,7 @@ async fn cleanup_gameplay(scene:&Scene,hulls:&[(i64,i64)]){
 fn job(kind:&str)->infinity_storage::jobs::Job {
     infinity_storage::jobs::Job{id:format!("producer-{kind}"),kind:kind.into(),due_at:infinity_core::time::filetime_now(),payload:"{}".into()}
 }
-async fn consume(scene:&Scene){
+pub(super) async fn consume(scene:&Scene){
     // This is the production complete B3 catch-up kernel, including its
     // prepared-delivery apply/ack lifecycle, not a test copy of the worker.
     let resources=std::sync::Arc::new(super::super::Resources::from_world(&scene.gateway.world).unwrap());
@@ -257,10 +258,6 @@ async fn rights(scene:&Scene,id:&str,actor:usize,expected:u64){
         "unfunded source proof must not create a reward liability");
 }
 
-async fn refusal_state(scene:&Scene)->String{
-    scene.db.query_one("SELECT json_build_object('wallets',(SELECT json_agg(row_to_json(w) ORDER BY account_key) FROM game.corp_wallets w WHERE corporation_id=$1),'projects',(SELECT json_agg(row_to_json(p) ORDER BY project_id) FROM game.corporation_projects p WHERE corporation_id=$1),'pools',(SELECT json_agg(row_to_json(p) ORDER BY project_id,pool_index) FROM game.corporation_project_pools p WHERE project_id IN(SELECT project_id FROM game.corporation_projects WHERE corporation_id=$1)),'jobs',(SELECT json_agg(row_to_json(j) ORDER BY job_id) FROM game.jobs j WHERE kind LIKE 'corporation-projects.%'),'notices',(SELECT json_agg(row_to_json(n) ORDER BY notification_id) FROM game.notifications n WHERE receiver_id=ANY($2)))::text AS state",
-        &[&scene.corporation,&scene.pilots.iter().map(|p|p.ids.character).collect::<Vec<_>>()]).await.unwrap().get("state")
-}
 
 struct Source {
     input:SourceInput,
@@ -473,14 +470,8 @@ async fn real_fourteen_producers_exact_caps_sources_and_frozen_losses_capture() 
         let delivery_item=infinity_storage::dao::items::transfers::insert(&scene.db,mining.ore,scene.actor(1),scene.station,
             infinity_core::consts::FLAG_HANGAR,1).await.unwrap();
         let delivered=goals[7].progress(&scene,"small-delivery",1,0,1,at);
-        let mut refusals=Vec::new();
-        for (index,method,wire) in [(40,"CaptureFacWarComplex","fw_capture"),(41,"DefendFacWarComplex","fw_defend")]{
-            let mut op=Goal::new(&scene,index,method,wire,10,None,false,at,None).create;
-            put(&mut op.request,"reward_pools",manual("funded-refusal",10,15_000_000,None).get_field_by_name("reward_pools").unwrap().into_owned());
-            op.client["kwargs"]["payment"]=json!(0.015);
-            op.client["result"]=json!({"exception":"GoalError"});
-            op.status=501;op.status_message="NOT_IMPLEMENTED".into();op.response=None;op.notices.clear();op.allocation=None;refusals.push(op);
-        }
+        let fw_creates: Vec<_> = [(40,"CaptureFacWarComplex","fw_capture"),(41,"DefendFacWarComplex","fw_defend")]
+            .into_iter().map(|(index,method,wire)| Goal::new(&scene,index,method,wire,10,None,false,at,None).funded(&scene).create).collect();
         let mut caps=Vec::new();
         for (i,goal) in goals[..6].iter().enumerate(){
             let victim=if i%2==0 {insured.hull.ship}else{target.ship};
@@ -527,7 +518,7 @@ async fn real_fourteen_producers_exact_caps_sources_and_frozen_losses_capture() 
                 physical("CombatActionsApplied",&["module_id"],a.modules[3])],
             goals[18].progress(&scene,"fractional-owner",1,0,1,at),Some(1),None).await;
         let mut records:Vec<_>=goals.iter().flat_map(|goal|goal.create.records(&scene)).collect();
-        records.extend(manual_change.records(&scene));records.extend(refusals.iter().flat_map(|op|op.records(&scene)));
+        records.extend(manual_change.records(&scene));records.extend(fw_creates.iter().flat_map(|op|op.records(&scene)));
         records.extend(membership.records(&scene));
         records.extend(delivered.iter().map(|notice|expected(&notice.id,"protobuf_notice",notice.message.descriptor().full_name(),"authored actual office deposit",notice.actor,&notice.recipients,projection(&notice.message),json!({"result":notice.client}))));
         records.extend(caps.iter().chain(&resources).chain(&losses).chain(std::iter::once(&fractional)).flat_map(Source::records));
@@ -536,6 +527,12 @@ async fn real_fourteen_producers_exact_caps_sources_and_frozen_losses_capture() 
             symbols.push((goal.id,format!("{}.goal",goal.create.id)));
             if let Some((_,asset,true))=goal.create.allocation{symbols.push((asset,format!("{}.asset",goal.create.id)));}
         }
+        for create in &fw_creates {
+            if let Some((goal,asset,paid))=create.allocation {
+                symbols.push((goal,format!("{}.goal",create.id)));
+                if paid {symbols.push((asset,format!("{}.asset",create.id)));}
+            }
+        }
         for record in &mut records {expectations::symbolic(record,&symbols.iter().map(|(id,name)|(*id,name.as_str())).collect::<Vec<_>>());}
         let location_authority=format!("independent real action/quantity/cap/valuation inputs and canonical source selectors; initial factory={}, mission_station={}, system={}, mission_hull_type={}; rig_type={}, rig_pre_damage={}, rig_life_max={}, rig_max_reduce={}, rig_all_seed_increment_bound={}, rig_actual_clamped_increment={}, rig_retail_average_bits={:016x}",
             scene.station,mission_station,mission_system,fraction_target.kind,insured.rig_type,insured.rig_pre_damage,
@@ -543,7 +540,7 @@ async fn real_fourteen_producers_exact_caps_sources_and_frozen_losses_capture() 
             insured.rig_loss_increment,scene.gateway.world.sde().prices.get(insured.rig_type).unwrap().average.to_bits());
         let mut capture=Capture::freeze("real-producers",&location_authority,records);
         let mut ids=BTreeMap::new();
-        for refusal in &refusals {let before=refusal_state(&scene).await;send(&mut scene,&mut capture,refusal,&mut ids).await;assert_eq!(refusal_state(&scene).await,before,"unsupported FW creates have zero wallet/project/pool/job/notice effects");}
+        for create in &fw_creates {send(&mut scene,&mut capture,create,&mut ids).await;}
         for goal in &goals[6..18] {send(&mut scene,&mut capture,&goal.create,&mut ids).await;}
         send(&mut scene,&mut capture,&manual_change,&mut ids).await;
         delivery(&mut scene,delivery_item,at).await;drain(&mut scene,&mut capture,&delivered,&ids);

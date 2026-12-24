@@ -27,6 +27,24 @@ impl Drop for State {
 pub(crate) use entities::{prepare,Prepared};
 
 impl System {
+    /// importExportUI needs a real activated orbital. Physical transfers also
+    /// need a live, visible ship strictly inside invControllers' range.
+    pub(crate) fn skyhook_pi_access(&self, pilot:i64, ship:i64, item:i64, range:Option<f64>)->bool {
+        use super::combat::CombatPhase;
+        use infinity_sde::space_components::skyhooks::TYPE_SKYHOOK;
+        let Some(row)=self.skyhooks.rows.get(&item) else {return false};
+        let Some(source)=self.pilot_ball(pilot) else {return false};
+        let Some(root)=self.ball(item) else {return false};
+        if !row.active || row.state=="destroyed" || row.system_id!=self.system_id()
+            || root.type_id!=TYPE_SKYHOOK || root.owner_id!=row.corporation_id
+            || source.id!=ship || source.char_id!=Some(pilot)
+            || self.combat_phase(item)!=Some(CombatPhase::Live) {return false;}
+        let Some(limit)=range else {return true};
+        let Some(pos)=self.sample_position(ship) else {return false};
+        let gap=super::dist(pos,root.pos)-f64::from(source.radius)-f64::from(root.radius);
+        source.cloak==0 && !source.is_warping() && self.combat_phase(ship)==Some(CombatPhase::Live)
+            && gap.is_finite() && gap.max(0.0)<limit
+    }
     pub(crate) fn skyhook_parent(&self,item:i64)->Option<i64> {
         self.skyhooks.parents.get(&item).copied().or_else(||self.skyhooks.rows.contains_key(&item).then_some(item))
     }

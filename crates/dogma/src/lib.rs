@@ -31,6 +31,8 @@ pub enum Key {
     Module(i64),
     Charge(i64),
     Skill(i32),
+    /// Hull-scoped passive source; never a trained skill or permission grant.
+    Adaption(i32),
     Implant(i64),
     Booster(i64),
     Drone(i64),
@@ -131,7 +133,7 @@ pub struct Evaluator {
 impl Evaluator {
     /// Consume primitive nodes assembled by the owning runtime boundary.
     pub fn new(sde: Arc<Sde>, nodes: HashMap<Key, Node>, ship_id: Option<i64>) -> Self {
-        let mut non_skill_sources: Vec<_> = nodes.keys().copied().filter(|key| !matches!(key, Key::Skill(_))).collect();
+        let mut non_skill_sources: Vec<_> = nodes.keys().copied().filter(|key| !matches!(key, Key::Skill(_) | Key::Adaption(_))).collect();
         non_skill_sources.sort_unstable();
         let projected_effect_count = nodes.values().filter(|node| node.projected_effect.is_some()).count();
         Self { nodes, non_skill_sources, projected_effect_count, sde, ship_id, selected_effects: HashMap::new(), passive_modifiers: Vec::new(),
@@ -149,7 +151,7 @@ impl Evaluator {
         let old = self.nodes.insert(key, node);
         if let Some(old) = &old {
             self.projected_effect_count -= usize::from(old.projected_effect.is_some());
-        } else if !matches!(key, Key::Skill(_)) {
+        } else if !matches!(key, Key::Skill(_) | Key::Adaption(_)) {
             let index = self.non_skill_sources.binary_search(&key).unwrap_err();
             self.non_skill_sources.insert(index, key);
         }
@@ -160,7 +162,7 @@ impl Evaluator {
     pub fn remove_node(&mut self, key: &Key) -> Option<Node> {
         let old = self.nodes.remove(key)?;
         self.projected_effect_count -= usize::from(old.projected_effect.is_some());
-        if !matches!(key, Key::Skill(_)) {
+        if !matches!(key, Key::Skill(_) | Key::Adaption(_)) {
             let index = self.non_skill_sources.binary_search(key).unwrap();
             self.non_skill_sources.remove(index);
         }
@@ -299,7 +301,7 @@ pub fn chance_enabled(selected: &HashMap<i64, Vec<i32>>, source: Key, data: &Typ
     if !effect.fitting_usage_chance_attribute_id.is_some_and(|id| data.attribute(id).is_some()) { return true; }
     match source {
         Key::Booster(id) => selected.get(&id).is_some_and(|ids| ids.binary_search(&effect.effect_id).is_ok()),
-        Key::Skill(_) | Key::Implant(_) => false,
+        Key::Skill(_) | Key::Adaption(_) | Key::Implant(_) => false,
         _ => true,
     }
 }

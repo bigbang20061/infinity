@@ -1,7 +1,7 @@
 //! Runs drone control, orders, movement and action cycles in the system actor.
 //! Client commands are in eve/client/script/ui/services/menuSvcExtras/droneFunctions.py.
 //! Uses actor state, drone specs and shared Sde; no tables directly.
-//! Orders and controller state are not restored after restart.
+//! Orders and controller state are transient; drone notifications use the ordered scene channel.
 //! Each brain carries its real owner's projected GM NPC-ignore scalar, which
 //! outlives the owner's pilot presence and is cleared when the drone is abandoned.
 //! Abandoning also detaches the owner domain from the drone's resident fit:
@@ -30,7 +30,6 @@ mod reconnect;
 
 /// Server movement policy: converge inside the action/contact boundary, not at it.
 const DRONE_APPROACH_RANGE_FACTOR: f64 = 0.5;
-
 
 impl System {
     /// The real owner's NPC-ignore flag projected onto this brain; cleared on abandon.
@@ -367,16 +366,17 @@ impl System {
         if self.snapshot_due == 0 { self.snapshot_due = self.ms.saturating_add(infinity_config::game().space.position_snapshot_secs.saturating_mul(MILLISECONDS_PER_SECOND)); }
         self.drones.insert(id, DroneBrain { record, effects, lock_at: 0, locked: false, cycle_at: 0, end_at: None, combat_attempt: None, contact_queued: false, kinematics: None, announced, npc_ignored: owner != OWNER_UNOWNED && self.pilot_npc_ignored(owner), salvage: DroneSalvage::default() });
     }
-    fn notify_drone(&self, id: i64) {
+    fn notify_drone(&mut self, id: i64) {
         if self.drones.get(&id).is_none_or(|b| !b.announced) { return; }
         let Some(d) = self.drone(id) else { return };
+        let owner = d.owner();
         // Uncontrolled balls stay visible without remaining in the client's control set.
         let args = match d.controller() {
             Some(_) => crate::services::effects::notify::drone_state(id,
                 (d.owner() != OWNER_UNOWNED).then_some(d.owner()), d.controller(), d.state(), d.spec().type_id, d.controller_owner(), d.target()),
             None => crate::services::effects::notify::drone_state(id, None, None, DRONE_STATE_IDLE, d.spec().type_id, None, None),
         };
-        self.notify_pilot(d.owner(), "OnDroneStateChange", args);
+        self.notify_scene_pilot(owner, "OnDroneStateChange", args);
     }
     pub(in crate::space) fn announce_drone(&mut self, id: i64) {
         let Some(brain) = self.drones.get_mut(&id) else { return };
@@ -405,7 +405,7 @@ impl System {
         if !self.drone_current(id, generation) || !b.locked || d.pending.is_some() || d.target != Some(target) || !self.drone_ship_live(owner, controller)
             || crate::services::combat::jamming::is_jammed(id, self.ms) || crate::services::combat::jamming::is_jammed(controller, self.ms) { return false; }
         self.ball(id).zip(self.ball(controller)).zip(self.ball(target)).is_some_and(|((drone, ship), victim)|
-            targeting::target_visible(victim)
+            targeting::target_visible(victim) && self.field_permits_order(id, controller, d.order)
             && Self::control_gap(d.order, dist(ship.position_at(self.ms), victim.position_at(self.ms)), &ship, &victim) <= d.spec.control_range
             && (d.spec.max_target_range == 0.0 || dist(drone.position_at(self.ms), victim.position_at(self.ms)) <= d.spec.max_target_range))
     }
@@ -419,7 +419,7 @@ impl System {
             if !(carried && matches!(order, DroneOrder::Salvage(_))) {
                 if crate::services::combat::jamming::is_jammed(id, self.ms) || crate::services::combat::jamming::is_jammed(controller, self.ms) { return false; }
                 let Some((ship, victim)) = self.ball(controller).zip(self.ball(target)) else { return false; };
-                if !targeting::target_visible(victim) || !d.spec().control_range.is_finite()
+                if !self.field_permits_order(id, controller, order) || !targeting::target_visible(victim) || !d.spec().control_range.is_finite()
                     || Self::control_gap(order, dist(ship.position_at(self.ms), victim.position_at(self.ms)), &ship, &victim) > d.spec().control_range { return false; }
                 if matches!(order, DroneOrder::Salvage(_)) && self.sde().and_then(|sde| sde.types.get(victim.type_id)).and_then(|t| t.group_id) != Some(GROUP_WRECK) { return false; }
             }
@@ -464,10 +464,10 @@ impl System {
         b.combat_attempt = None;
         let range = b.record.spec.optimal_range.max(0.0);
         if matches!(old_order, DroneOrder::Assist(_) | DroneOrder::Guard(_)) {
-            self.notify_pilot(owner, "OnDroneActivityChange", crate::services::effects::notify::drone_activity(id, None, None));
+            self.notify_scene_pilot(owner, "OnDroneActivityChange", crate::services::effects::notify::drone_activity(id, None, None));
         }
         if let DroneOrder::Assist(delegate) | DroneOrder::Guard(delegate) = order {
-            self.notify_pilot(owner, "OnDroneActivityChange", crate::services::effects::notify::drone_activity(id, Some(delegate), Some(if matches!(order, DroneOrder::Assist(_)) { "assist" } else { "guard" })));
+            self.notify_scene_pilot(owner, "OnDroneActivityChange", crate::services::effects::notify::drone_activity(id, Some(delegate), Some(if matches!(order, DroneOrder::Assist(_)) { "assist" } else { "guard" })));
         }
         self.notify_drone(id);
         match order {
@@ -565,8 +565,8 @@ impl System {
         if let Some((_, _, Some(receipt))) = publication { self.finish_fit_delta(receipt, None); }
         self.set_ball_owner(id, OWNER_UNOWNED);
         self.lose_control(id);
-        self.notify_pilot(owner, "OnDroneStateChange", crate::services::effects::notify::drone_state(id, None, None, DRONE_STATE_IDLE, type_id, None, None));
-        self.notify_pilot(owner, "OnDroneActivityChange", crate::services::effects::notify::drone_activity(id, None, None));
+        self.notify_scene_pilot(owner, "OnDroneStateChange", crate::services::effects::notify::drone_state(id, None, None, DRONE_STATE_IDLE, type_id, None, None));
+        self.notify_scene_pilot(owner, "OnDroneActivityChange", crate::services::effects::notify::drone_activity(id, None, None));
         self.drone_stop(id);
     }
     pub(crate) fn drone_controller_lost(&mut self, controller: i64) {
@@ -585,7 +585,7 @@ impl System {
             // The deletion projection emits the client's own control-lost event.
             self.notify_drone(id);
             let owner = self.craft_owner(id).unwrap_or(OWNER_UNOWNED);
-            self.notify_pilot(owner, "OnDroneActivityChange", crate::services::effects::notify::drone_activity(id, None, None));
+            self.notify_scene_pilot(owner, "OnDroneActivityChange", crate::services::effects::notify::drone_activity(id, None, None));
             self.drone_stop(id);
         }
     }
@@ -616,7 +616,7 @@ impl System {
                 self.retire_fx_activation(ProjectionSource::Module(id), &fx);
             }
             if let Some(owner) = owner {
-                self.notify_pilot(owner, "OnDroneStateChange", crate::services::effects::notify::drone_state(id, None, None, DRONE_STATE_IDLE, type_id.unwrap_or(b.record.spec.type_id), None, None));
+                self.notify_scene_pilot(owner, "OnDroneStateChange", crate::services::effects::notify::drone_state(id, None, None, DRONE_STATE_IDLE, type_id.unwrap_or(b.record.spec.type_id), None, None));
             }
         }
     }

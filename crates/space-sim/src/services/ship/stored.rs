@@ -14,6 +14,10 @@
 //! in `scoop`; unlike Store it does not change the selected ship or session.
 //! A committed Board selection journals ShipBoarded; launching, storing and
 //! initial session hydration do not report a player boarding action.
+//! Starbase arrays store personal hulls without docking or transferring
+//! custody. Boarding exchanges the two hulls atomically, except that a
+//! capsule remains outside. Launch from an array is not supported.
+use crate::services::starbases::facilities;
 pub(super) mod scoop;
 use super::{Client}; use infinity_service::call::{Call, CallError};
 use infinity_core::consts::{CATEGORY_SHIP, FLAG_SHIP_HANGAR, GROUP_CAPSULE, TYPE_CAPSULE};
@@ -74,9 +78,9 @@ async fn current(c: &Client, call: &Call<'_>, host: i64, target: Option<i64>, re
         alliance: selected.alliance_id.unwrap_or(-1), ready_at: crate::space::session_change::ship_change_deadline(change_at) })
 }
 
-async fn stored_item(c: &Client, host: i64, item: i64) -> Result<infinity_storage::dao::items::loading::Item, CallError> {
+async fn stored_item(c: &Client, host: i64, item: i64, flag: i32) -> Result<infinity_storage::dao::items::loading::Item, CallError> {
     let item = load_items(&c.db, &c.sde, ItemQuery::Id(item)).await.map_err(db_err)?.pop().ok_or_else(unavailable)?;
-    if item.location_id != host || item.flag_id != FLAG_SHIP_HANGAR || item.category_id != i64::from(CATEGORY_SHIP)
+    if item.location_id != host || item.flag_id != flag || item.category_id != i64::from(CATEGORY_SHIP)
         || item.group_id == i64::from(GROUP_CAPSULE) || !item.singleton || item.quantity != 1 { return Err(unavailable()); }
     Ok(item)
 }
@@ -138,6 +142,8 @@ async fn run(c: &mut Client, call: &Call<'_>, host_id: i64, target_id: Option<i6
     if expected.as_ref().is_some_and(|session| session.character_id != character
         || session.user_id != Some(c.login.user_id) || session.session_id != c.session.sid
         || session.ship_id != c.session.int("shipid") || session.system_id != Some(bound_system) || session.station_id.is_some()) { return Err(unavailable()); }
+    let sma = facilities::sma(c, host_id, true).await?;
+    if sma.is_some() && operation == Operation::Launch { return Err(unavailable()); }
     let Current { identity, system, old, transition, host, corporation, alliance, ready_at } =
         current(c, call, host_id, target_id, operation != Operation::Launch, expected.clone()).await?;
     let mut transition = transition;
@@ -151,10 +157,17 @@ async fn run(c: &mut Client, call: &Call<'_>, host_id: i64, target_id: Option<i6
     if old_item.owner_id != character || old_item.location_id != system || old_item.flag_id != 0 || old_item.type_id != old.type_id
         || old_item.category_id != i64::from(CATEGORY_SHIP) || !old_item.singleton || old_item.quantity != 1
         || (operation == Operation::Store && old_item.group_id == i64::from(GROUP_CAPSULE)) { return Err(unavailable()); }
+    let storage_flag = if sma.is_some() { 0 } else { FLAG_SHIP_HANGAR };
+    let store_old = operation == Operation::Store || sma.is_some() && old_item.group_id != i64::from(GROUP_CAPSULE);
     let item = if operation == Operation::Store { old_item.clone() }
-        else { stored_item(c, host_id, target_id.ok_or_else(unavailable)?).await? };
+        else { stored_item(c, host_id, target_id.ok_or_else(unavailable)?, storage_flag).await? };
+    if sma.is_some() && (item.owner_id != character
+        || !crate::services::inventory::holds::accepts(&c.sde, FLAG_SHIP_HANGAR, item.type_id)
+        || store_old && !crate::services::inventory::holds::accepts(&c.sde, FLAG_SHIP_HANGAR, old_item.type_id)) {
+        return Err(unavailable());
+    }
     if operation != Operation::Store && item.item_id == old_id { return Err(unavailable()); }
-    let endpoint = Endpoint { location: host_id, flag: FLAG_SHIP_HANGAR };
+    let endpoint = Endpoint { location: host_id, flag: storage_flag };
     let reach = Reachability::capture(&identity, &c.db, &c.world, Some(system), &[endpoint]).await?;
     let mut endpoints = vec![endpoint];
     endpoints.extend_from_slice(preparation.endpoints());
@@ -167,7 +180,7 @@ async fn run(c: &mut Client, call: &Call<'_>, host_id: i64, target_id: Option<i6
     let client = c.login.client_id;
     let sde = c.sde.clone();
     let db = c.db.clone();
-    let destination_pos = if operation == Operation::Store { old.pos } else {
+    let destination_pos = if operation == Operation::Store || sma.is_some() { old.pos } else {
         let radius = f64::from(super::balls::radius(&sde, item.type_id)?);
         if !radius.is_finite() || radius < 0.0 || !host.radius.is_finite() || host.radius < 0.0 { return Err(unavailable()); }
         crate::space::add(host.pos, crate::space::scale(crate::services::rand_dir(), f64::from(host.radius) + radius))
@@ -189,10 +202,17 @@ async fn run(c: &mut Client, call: &Call<'_>, host_id: i64, target_id: Option<i6
             let host_ancestry = host_ancestry.clone();
             let old = old.clone();
             let item = item.clone();
+            let old_item = old_item.clone();
             let fences = fences.clone();
             let states = $states.to_vec();
             let facts = $facts;
             Box::pin(async move {
+                // Array admission locks corporation membership before the
+                // character, in the same order as other facility operations.
+                let array = match sma {
+                    Some(proof) => Some(proof.lock(tx).await?),
+                    None => None,
+                };
                 selection::lock_character(tx, character).await.map_err(db_err)?;
                 use infinity_storage::dao::items::parent_locks::{LockRequest, LockStrength};
                 let mut ancestors = preparation.ancestors().to_vec();
@@ -226,7 +246,9 @@ async fn run(c: &mut Client, call: &Call<'_>, host_id: i64, target_id: Option<i6
                     crate::space::system::boarding::transitions::checkpoint(tx, outbox, system, &states, facts).await?
                 };
                 let resolved = audience.resolve(tx, &sde).await?;
-                let destination = if operation == Operation::Store {
+                let destination = if array.is_some() {
+                    Destination::owned(character, if operation == Operation::Store { host_id } else { system }, 0)
+                } else if operation == Operation::Store {
                     movement::authority::authorize_destination(tx, &sde, &identity, &reach, &Container::Item(host_id), Some(FLAG_SHIP_HANGAR)).await?.ok_or_else(unavailable)?
                 } else {
                     reach.check(tx, &sde, endpoint).await?;
@@ -236,7 +258,7 @@ async fn run(c: &mut Client, call: &Call<'_>, host_id: i64, target_id: Option<i6
                     let tree = load_items(tx, &sde, ItemQuery::Ids(preparation.closure())).await.map_err(db_err)?;
                     if tree.len() != preparation.closure().len() || tree.iter().any(|row| row.owner_id != character && !sde.is_tradable(row.type_id)) { return Err(unavailable()); }
                 }
-                let custody = if operation == Operation::Store { Custody::Preserve } else { Custody::TakeSubtree };
+                let custody = if operation == Operation::Store || array.is_some() { Custody::Preserve } else { Custody::TakeSubtree };
                 movement::move_core(tx, &sde, outbox, &item, &destination, None, custody, &locks,
                     Some(&mut preparation), Some(&resolved), character).await?.ok_or_else(unavailable)?;
                 let moved = load_items(tx, &sde, ItemQuery::Id(item.item_id)).await.map_err(db_err)?.pop().ok_or_else(unavailable)?;
@@ -247,6 +269,18 @@ async fn run(c: &mut Client, call: &Call<'_>, host_id: i64, target_id: Option<i6
                     char_id: character, item_id: item.item_id, from_location_id: item.location_id,
                     to_location_id: destination.location, quantity: 1,
                 });
+                if let Some(array) = array {
+                    if operation == Operation::Board && store_old {
+                        let storage = Destination::owned(character, host_id, storage_flag);
+                        movement::move_core(tx, &sde, outbox, &old_item, &storage, None, Custody::Preserve,
+                            &locks, None, Some(&resolved), character).await?.ok_or_else(unavailable)?;
+                        outbox.event(crate::lua::events::GameEvent::ItemsMoved {
+                            char_id: character, item_id: old_id, from_location_id: system, to_location_id: host_id, quantity: 1,
+                        });
+                    }
+                    // Check the net assembled volume after releasing the target.
+                    facilities::capacity(tx, &sde, &array).await?;
+                }
                 let target = if operation == Operation::Store {
                     let capsule = creation::positioned(tx, TYPE_CAPSULE, character, system, destination_pos).await.map_err(db_err)?;
                     infinity_storage::dao::items::ship_assembly::begin_new(tx, &[capsule]).await.map_err(db_err)?;
@@ -257,7 +291,7 @@ async fn run(c: &mut Client, call: &Call<'_>, host_id: i64, target_id: Option<i6
                     item.item_id
                 };
                 if operation != Operation::Launch {
-                    if operation == Operation::Board && !boarding::position_moved(tx, old_id, character, system, old.pos).await.map_err(db_err)? { return Err(unavailable()); }
+                    if !store_old && !boarding::position_moved(tx, old_id, character, system, old.pos).await.map_err(db_err)? { return Err(unavailable()); }
                     if !boarding::select_moved(tx, character, user, old_id, target, system).await.map_err(db_err)? { return Err(unavailable()); }
                     infinity_storage::dao::characters::clones::end_recloner_arrival(tx, character, old_id).await.map_err(db_err)?;
                     if operation == Operation::Board {
@@ -268,9 +302,9 @@ async fn run(c: &mut Client, call: &Call<'_>, host_id: i64, target_id: Option<i6
                 }
                 let row = |id, kind, pos| FreeShip { item_id: id, type_id: kind, owner_id: character, corporation_id: corporation, alliance_id: alliance, pos };
                 let old_transition = match operation {
-                    Operation::Store => Some(PreparedOld::Stored { id: old_id }),
-                    Operation::Board => Some(PreparedOld::Retained { snapshot_ball: old.clone(),
+                    Operation::Board if !store_old => Some(PreparedOld::Retained { snapshot_ball: old.clone(),
                         prepared: super::balls::unpiloted(tx, sde.clone(), &row(old_id, old.type_id, old.pos)).await? }),
+                    Operation::Store | Operation::Board => Some(PreparedOld::Stored { id: old_id }),
                     Operation::Launch => None,
                 };
                 let target_type = if operation == Operation::Store { TYPE_CAPSULE } else { item.type_id };
@@ -315,7 +349,10 @@ async fn run(c: &mut Client, call: &Call<'_>, host_id: i64, target_id: Option<i6
         ).await?;
         Ok(Value::None)
     } else {
-        let plan = if operation == Operation::Store {
+        let plan = if sma.is_some() {
+            boarding::RecoveryPlan::Array { character, user, system, old: old_id, old_type, host: host_id,
+                target: target_id.map(|id| (id, target_type)), store_old }
+        } else if operation == Operation::Store {
             boarding::RecoveryPlan::Store { character, user, system, old: old_id, old_type, host: host_id }
         } else {
             boarding::RecoveryPlan::BoardStored { character, user, system, old: old_id, old_type,

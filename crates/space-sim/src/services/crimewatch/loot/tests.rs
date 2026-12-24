@@ -81,13 +81,16 @@ fn freely_attackable_ladder_matches_client() {
     // Outside safe sec a live war frees; a corp match needs real legality.
     assert!(freely_attackable(PLAYER_OWNER, &c, &LootOrgs { at_war: true, ..orgs }, 0.5, None, now));
     assert!(freely_attackable(PLAYER_OWNER, &c,
-        &LootOrgs { owner_corporation: c.corporation, friendly_fire_legal: true, at_war: false }, 0.5, None, now));
+        &LootOrgs { owner_corporation: c.corporation, friendly_fire_legal: true, at_war: false, militia_enemy: false }, 0.5, None, now));
     assert!(freely_attackable(PLAYER_OWNER,
         &LootCaller { character: 7, corporation: PLAYER_OWNER, fleet: None },
-        &LootOrgs { owner_corporation: PLAYER_OWNER, friendly_fire_legal: true, at_war: false }, 0.5, None, now));
+        &LootOrgs { owner_corporation: PLAYER_OWNER, friendly_fire_legal: true, at_war: false, militia_enemy: false }, 0.5, None, now));
     // A corporation whose legality is read false refuses honestly.
     assert!(!freely_attackable(PLAYER_OWNER, &c,
-        &LootOrgs { owner_corporation: c.corporation, friendly_fire_legal: false, at_war: false }, 0.5, None, now));
+        &LootOrgs { owner_corporation: c.corporation, friendly_fire_legal: false, at_war: false, militia_enemy: false }, 0.5, None, now));
+    // Militia hostility precedes both NPC-corporation and safe-sec cutoffs.
+    assert!(freely_attackable(PLAYER_OWNER, &LootCaller { corporation: 0, ..c },
+        &LootOrgs { militia_enemy: true, ..orgs }, 0.95, None, now));
 }
 
 #[test]

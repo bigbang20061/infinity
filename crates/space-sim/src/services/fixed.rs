@@ -12,18 +12,16 @@
 //! their queries return empty lists.
 //! External phone binding, binding state and rewards are unsupported; the
 //! binding-success callback does not establish binding state.
-//! Player structures are unsupported; their action entry points are refused.
-//! `structureServices.py`, `structureGuests.py` and `modularHangarBehaviours.py`
-//! receive empty structure reads and a default hangar display, not structure state.
+//! Structure guests and hangar views receive an empty guest list and default
+//! display. Unsupported structure actions are refused, not simulated.
 //! Single-track login campaigns are closed; seasonal login campaigns remain separate.
 //! `loginrewards/client/loginCampaignService.py` receives no campaign or claim.
 //! Inventory configuration and item-price writes/reads are explicitly refused;
 //! crystal damage is handled by the inventory feature module.
-//! `facWarSvc.py`, `facwarCommon.py` and `shipcasterSvc.py` consume closed
-//! warfare statistics, warzone points and projector lists; no warfare or projector
-//! state is modelled.
-//! `dynamicResourceSvc.py` and the ESS Agency views receive closed ESS data;
-//! banks, links, keys, payouts and their history are not modelled.
+//! Faction-war membership, statistics and occupation belong to their feature owners.
+//! Shipcaster projector lists remain empty; construction and travel are unavailable.
+//! ESS banking reads and persisted payouts belong to `services::ess`; physical
+//! main/reserve links and reserve unlocking remain explicitly unavailable here.
 //! Fighter tube, movement, recall, abandon and scoop calls are owned by the
 //! fighter Lua package; ability slot actions, warp vectors and positional
 //! superweapon activations are refused; their gameplay is not modelled.
@@ -73,17 +71,9 @@
 //! customization validation stays disabled; none of these replies creates state.
 
 use infinity_service::values::{keyval, rowset}; use infinity_service::call::{notify_error, Call, CallResult};
-use super::universe::{WARZONES, DYNAMIC_RESOURCE_MAX_OUTPUT};
-use infinity_core::consts::{GROUP_ALLIANCE, GROUP_CHARACTER, GROUP_CORPORATION};
 use marshal::Value;
 /// storylines/common/nes_intro_constants.py: NesIntroState.UNSET.
 const NES_INTRO_UNSET: i64 = 0;
-/// dynamicresources/common/ess/const.py: ESS_AUTOPAY_STATE_LONG.
-const ESS_AUTOPAY_STATE_LONG: i64 = 0;
-/// dynamicresources/common/ess/const.py: ESS_RESERVE_WINDOW_STATE_INACTIVE.
-const ESS_RESERVE_WINDOW_STATE_INACTIVE: i64 = 0;
-/// Closed-warzone server policy: facwarCommon.GetDonationTax requires a nonzero denominator.
-const CLOSED_WARZONE_MAX_POINTS: i64 = 1;
 /// Closed-display server policy: the current interference level is zero.
 const CLOSED_INTERFERENCE_LEVEL: f64 = 0.0;
 /// Closed-display server policy: no decay tick has occurred.
@@ -99,11 +89,6 @@ const CLOSED_INTERFERENCE_MAX_LEVEL: f64 = 1.0;
 /// Closed-display server policy: the quiescent interference level is zero.
 const CLOSED_INTERFERENCE_QUIESCENT_LEVEL: f64 = 0.0;
 
-fn empty_warfare_stats() -> Value {
-    Value::Dict([GROUP_CHARACTER, GROUP_CORPORATION, GROUP_ALLIANCE].into_iter().map(|group| {
-        (Value::Int(group), Value::dict(["killsY", "killsLW", "killsTotal", "vpY", "vpLW", "vpTotal"].map(|key| (key, Value::Int(0)))))
-    }).collect())
-}
 
 /// CPython 2.7 code flags: CO_OPTIMIZED | CO_NEWLOCALS | CO_NOFREE.
 const SETTINGS_CODE_FLAGS: i32 = 0x43;
@@ -157,92 +142,23 @@ pub(super) fn universe(call: &Call<'_>) -> Option<CallResult> {
         // sovSvc.py calls .Index('solarSystemID') on this Rowset.
         ("map", "GetConstellationLPData") => rowset(&["solarSystemID"], vec![]),
         ("map", "GetSystemsInIncursions") => Value::list([]),
-        ("map", "GetMyExtraMapInfo") => Value::None,
-        ("map", "GetMyExtraMapInfoAgents") => rowset(&["fromID", "rank"], vec![]),
         ("map", "GetDeadspaceComplexMap") | ("map", "GetDeadspaceAgentsMap") => Value::None,
-        ("map", "GetBeaconCount") => Value::Dict(vec![]),
         ("map", "GetIndustryJobsOverLast") => rowset(&history_header, vec![]),
         ("map", "GetInsurgencySystem") => Value::list([]),
-        // facWarSvc reads the upgrade map and faction points; the denominator must be nonzero.
-        ("map", "GetFacWarZoneInfo") => keyval([("systemUpgradeLevel", Value::Dict(vec![])), ("factionPoints", Value::Int(0)), ("maxWarZonePoints", Value::Int(CLOSED_WARZONE_MAX_POINTS))]),
-        // facWarSvc reads killsY, killsLW, killsTotal, vpY, vpLW and vpTotal for each owner group.
-        ("facWarMgr", "GetStats_TopAndAllKillsAndVPs") => Value::tuple([empty_warfare_stats(), empty_warfare_stats()]),
-        ("facWarMgr", "GetStats_Character" | "GetStats_Corp" | "GetStats_Alliance") => Value::Dict(vec![]),
         // shipcasterSvc iterates these lists; closed projectors have no pads or factions.
         ("shipCasterLandingPadMgr", "GetFactionLandingPads" | "GetAllLandingPads")
         | ("shipCasterLauncherMgr", "GetFactionsWithShipcaster") => Value::list([]),
         ("map", "GetAllRoamingWeatherSystems") => Value::Dict(vec![]),
-        ("map", "GetTriglavianMinorVictorySystems") | ("map", "GetEdencomMinorVictorySystems") | ("map", "GetEdencomFortressSystems") => {
+        ("map", "GetEdencomMinorVictorySystems") | ("map", "GetEdencomFortressSystems") => {
             Value::list([])
         }
-        ("dynamicResourceCacheMgr", "GetDBSMapData") => Value::Dict(vec![]),
-        ("dynamicResourceCacheMgr", "GetESSAgencyData") => Value::Dict(vec![]),
-        ("dynamicResourceCacheMgr", "GetESSReserveBankKeys") => Value::list([]),
-        // dynamicresources/common/ess/const.py: LONG and INACTIVE are both zero.
-        ("dynamicResourceCacheMgr", "GetESSSystemDetails") => Value::dict([
-            ("autopaymentWindowState", Value::Int(ESS_AUTOPAY_STATE_LONG)),
-            ("activeLinks", Value::Int(0)),
-            ("totalPulses", Value::Int(0)),
-            ("reserveTimeWindowState", Value::Int(ESS_RESERVE_WINDOW_STATE_INACTIVE)),
-            ("reserveTimeChosen", Value::Int(0)),
-        ]),
-        // Bounty output range and its equilibrium (mapFilterDynamicBounty reads all three).
-        ("dynamicResourceCacheMgr", "GetDynamicResourceSettings") => Value::dict([
-            ("minOutput", Value::Float(0.0)),
-            ("maxOutput", Value::Float(DYNAMIC_RESOURCE_MAX_OUTPUT)),
-            ("equilibriumValue", Value::Float(1.0)),
-            // essBountiesOutputTooltip.CreateTooltip: positive display duration.
-            ("timeIntervalSeconds", Value::Int(1)),
-            // essGameplayTooltip.CreateTooltip: no bounty allocation to a closed bank.
-            ("bountiesCut", Value::Float(0.0)),
-            // essMainBankTooltip.CreateTooltip and controller.GetProportionOfTimeLeftForMainBankHack:
-            // positive intervals avoid zero denominators; a closed bank pays nothing.
-            ("autopaymentIntervalSeconds", Value::Int(1)),
-            ("bufferTimeSeconds", Value::Int(1)),
-            ("mainBankPayRatio", Value::Float(0.0)),
-            // dynamicresources/client/ess/settings.py:EssSettings._update_from_cache_data:
-            // positive timedelta for cache consumers.
-            ("reservePulseIntervalSeconds", Value::Int(1)),
-            // infoPanels/essUI/controller.py:CalculateReserveBankPayouts and
-            // dynamicresources/common/ess/formulas.py:GetPayout: positive divisor and
-            // exponents, with zero payout and padding for the closed bank.
-            ("reserveWindowAccessFactor", Value::Float(1.0)),
-            ("reservePayoutExponentLead", Value::Float(1.0)),
-            ("reservePayoutExponentTail", Value::Float(1.0)),
-            ("reservePayoutPaddingValue", Value::Float(0.0)),
-            ("reserveBankMaxPayout", Value::Float(0.0)),
-            // essSystemInfoContainer.ConstructPayoutStateContainer: empty threshold fills.
-            ("earlyPayoutThresholdFactor", Value::Float(0.0)),
-            ("latePayoutThresholdFactor", Value::Float(0.0)),
-            // essReserveBankTooltip.CreateTooltip and essSystemInfoContainer._UpdateContentPiece:
-            // positive display factor for a closed reserve bank.
-            ("reserveBankTimeAccessFactor", Value::Float(1.0)),
-        ]),
         // {solarSystemID: [instances] or count}; the Agency's anomaly trackers iterate these
         // as dicts and add the current system's sites from the sensor overlay themselves.
         ("dungeonInstanceCacheMgr", _) => Value::Dict(vec![]),
-        ("fwWarzoneSolarsystem", "GetAllWarzonesOccupationStates") | ("fwWarzoneSolarsystem", "GetAllWarzonesOccupationStatesUncached") => {
-            Value::Dict(WARZONES.iter().map(|(id, _)| (Value::Int(*id), Value::Dict(vec![]))).collect())
-        }
-        // (pilots by solarSystemID, docked pilots by solarSystemID, divisor)
-        ("machoNet", "GetClusterGameStatisticsForClient") => Value::tuple([Value::Dict(vec![]), Value::Dict(vec![]), Value::Int(1)]),
-        // {warzoneID: {solarSystemID: occupationState}}: no system is contested yet, but every
-        // warzone must be present (WarzoneStatusGauge indexes it by the faction's warzone).
-        ("fwWarzoneSolarsystem", "GetAllWarzones") => {
-            Value::Dict(WARZONES.iter().map(|(id, factions)| (Value::Int(*id), Value::list(factions.iter().map(|f| Value::Int(*f))))).collect())
-        }
-
-        // ---- corporations ----
-        ("corpRegistry", "GetStructureReinforceDefault") => Value::None,
-        ("corpRegistry", "DoesMyCorpAcceptStructures") => Value::Bool(false),
 
         // ---- wallet ----
         ("rewardMgr", "GetRewardLPLogs") => Value::list([]),
         ("rewardMgr", "GetDelayedRewardsByGroupIDs") => Value::Dict(vec![]),
-        // Wallet owner picker has no modelled account-owner search.
-        ("lookupSvc", "LookupNoneNPCAccountOwners") => Value::list([]),
-        // Legacy location search has no modelled group lookup.
-        ("lookupSvc", "LookupKnownLocationsByGroup") => Value::list([]),
         // Developer location search has no modelled group lookup.
         ("lookupSvc", "LookupLocationsByGroup") => Value::list([]),
         // Developer character search has no modelled generic lookup.
@@ -261,12 +177,6 @@ pub(super) fn universe(call: &Call<'_>) -> Option<CallResult> {
 
         // ---- agency / job board ----
         ("dungeonExplorationMgr", "GetMyEscalatingPathDetails") => Value::list([]),
-        // (factionID, directFactionID, corpFactionID): not enlisted.
-        ("fwCharacterEnlistmentMgr", "GetMyEnlistment") => Value::tuple([Value::None, Value::None, Value::None]),
-        // FILETIME the direct-enlistment cooldown ends; never enlisted, so none.
-        ("fwCharacterEnlistmentMgr", "GetMyDirectEnlistmentCooldownTimestamp") => Value::Int(0),
-        // Not enlisted in a militia: no ranks.
-        ("facWarMgr", "GetMyCharacterRankOverview") => Value::list([]),
         // An NPC corporation's market supply and demand (typeID, sellPrice, buyPrice...): none traded.
         ("corporationSvc", "GetCorpInfo") => Value::list([]),
         _ => return None,
@@ -285,9 +195,6 @@ pub(super) fn station(call: &Call<'_>) -> Option<CallResult> {
         ("shipCosmeticsMgr", "GetEnabledCosmetics") => empty_dict(),
         ("keeper", "GetCurrentDungeonForCharacter") => Value::None,
         ("scanMgr", "SignalTrackerRegister") => Value::None,
-        ("essMgr", "GetDataForClientSolarSystem") => Value::None,
-        ("essMgr", "GetMainBankTheftsForClientSolarSystem" | "GetReserveBankTheftsForClientSolarSystem") => Value::list([]),
-        ("essMgr", "IsClientLinkedToReserveBank") => Value::Bool(false),
         // (solarSystemID, campaignSnapshot): no insurgency here. The system must match the
         // session's or the client asks again.
         ("userSvc", "GetMultiCharactersTrainingSlots") => empty_dict(),
@@ -301,9 +208,7 @@ pub(super) fn station(call: &Call<'_>) -> Option<CallResult> {
         // Compatibility acknowledgements; no monetization user data or notification is supplied.
         ("monetizationMgr", "CallUserRequested") | ("exchangeShopMgr", "CallExchangeShopOpened") => Value::None,
         ("milestoneMgr", "ProcessCharacterLogon") => Value::None,
-        // structureServices.CharacterGetServices/IsServiceAvailableForCharacter and
-        // structureGuests.GetGuests cache and inspect these mappings.
-        ("structureSettings", "CharacterGetServices") | ("structureGuests", "GetGuests") => empty_dict(),
+        ("structureGuests", "GetGuests") => empty_dict(),
         // modularHangarBehaviours.UpdateStructureState reads three damage slots,
         // converts booleans to floats and uses optional timer fields.
         ("structureHangarViewMgr", "GetMyHangarViewState") => keyval([
@@ -364,7 +269,6 @@ pub(super) fn root(call: &Call<'_>) -> Option<CallResult> {
         ("pvpFilamentMgr", "JoinPVPQueue" | "LeavePVPQueue") => Err(notify_error(infinity_core::messages::pvp_filaments::UNAVAILABLE)),
         ("voidSpaceMgr", "ClientIsReady") => Ok(Value::None),
         ("voidSpaceMgr", "VoidSpacePlayerJump") => Err(notify_error(infinity_core::messages::void_space::UNAVAILABLE)),
-        ("randomJumpMgr", "ActivateRandomJumpFilament") => Err(notify_error(infinity_core::messages::random_jump::UNAVAILABLE)),
         ("starterShipcasterTravelMgr", "CanCharacterJump") => Err(notify_error(infinity_core::messages::shipcaster::UNAVAILABLE)),
         ("solarsystemInterferenceMgr", "GetAllInterferenceBands") => Ok(Value::Dict(vec![])),
         ("solarsystemInterferenceMgr", "GetLocalInterferenceState") => Ok(Value::reduce(
@@ -385,8 +289,6 @@ pub(super) fn root(call: &Call<'_>) -> Option<CallResult> {
         ("keeper", "GetOperationSpawnpointSolarSystem") => Ok(Value::None),
         ("keeper", "IsOperationSite") => Ok(Value::Bool(false)),
         ("keeper", "GetLevelEditor") => Err(notify_error(infinity_core::messages::npe::LEVEL_EDITOR_UNAVAILABLE)),
-        // structureSettings.py reads these as permission booleans.
-        ("structureSettings", "CharacterHasSetting" | "CharacterHasService") => Ok(Value::Bool(false)),
         // structureControl.py and jump bridge readers treat None as no pilot or destination.
         ("structureControl", "GetStructurePilot")
         | ("structureJumpBridgeMgr", "GetJbStructureDestination" | "GetLinkedStructure") => Ok(Value::None),
@@ -394,19 +296,14 @@ pub(super) fn root(call: &Call<'_>) -> Option<CallResult> {
         ("structureAssetSafety", "GetStructuresICanDeliverTo") => Ok(Value::tuple([Value::list([]), Value::None])),
         // assetSafetySvc.py updates its wrap-name dictionary from this result.
         ("structureAssetSafety", "GetWrapNames") => Ok(Value::Dict(vec![])),
-        // allProfilesController.py iterates profiles; no default profile exists.
-        ("structureProfiles", "GetProfiles") => Ok(Value::list([])),
         // Structure action clients must see refusal, not an apparently successful mutation.
-        ("structureSettings", "CharacterGetService" | "CharacterCheckService")
-        | ("structureDeployment", "RenameStructure" | "Unanchor" | "CancelUnanchor" | "Anchor")
-        | ("structureDeliveries", "Deliver")
+        ("structureDeliveries", "Deliver")
         | ("structureControl", "TakeControl" | "ReleaseControl")
         | ("structureDocking", "Undock" | "Dock")
         | ("structureVulnerability", "UpdateReinforceTimesFromClient")
         | ("structureCargoDelivery", "DropOffItems")
         | ("structureAssetSafety", "MoveEjectTimeGM" | "MoveSafetyWrapToStructure" | "MovePersonalAssetsToSafety" | "MoveCorpAssetsToSafety")
-        | ("structureCynoBeaconMgr", "CmdBridgeToStructureBeacon" | "CmdGroupJumpToStructureBeacon")
-        | ("structureProfiles", "CreateProfile") => Err(notify_error(infinity_core::messages::structures::UNAVAILABLE)),
+        | ("structureCynoBeaconMgr", "CmdBridgeToStructureBeacon" | "CmdGroupJumpToStructureBeacon") => Err(notify_error(infinity_core::messages::structures::UNAVAILABLE)),
         ("machoNet", "GetServiceInfo") => Ok(Value::Dict(vec![])),
         ("air_npe", "is_air_npe_enabled") => Ok(Value::Bool(false)),
         // Operations initialization consumes empty progress and no active category.
@@ -417,7 +314,6 @@ pub(super) fn root(call: &Call<'_>) -> Option<CallResult> {
         ("operationsManager", "get_tutorial_state" | "is_main_tutorial_finished" | "has_skipped_tutorial" | "start_site" | "complete_category_for_character" | "block_task" | "unblock_task" | "get_category_state" | "process_client_event") => Err(notify_error(infinity_core::messages::npe::OPERATIONS_UNAVAILABLE)),
 
         ("warpVectorMgr", "UseVector") => Err(notify_error(infinity_core::messages::warp_vector::UNAVAILABLE)),
-        ("essMgr", "AttemptLinkToMainBank" | "AttemptLinkToReserveBank" | "RequestMainBankUnlink" | "RequestReserveBankUnlink" | "RequestUnlockReserveBank") => Err(notify_error(infinity_core::messages::ess::UNAVAILABLE)),
         // menuFunctions.py:DecryptItem cannot open media without a supported source; refuse without consuming the item.
         ("encodedItems", "DecodeItem") => Err(notify_error(infinity_core::messages::encoded_items::DECODE_UNAVAILABLE)),
         // invCache.py:AcceptPossibleRemovalTax requires a real price, never a fake zero.
@@ -435,7 +331,7 @@ pub(super) fn root(call: &Call<'_>) -> Option<CallResult> {
         ("userSvc", "ActivateMultiTraining" | "ActivateSoulboundMultiTraining") => Err(notify_error(infinity_core::messages::skills::MULTI_CHARACTER_TRAINING_UNSUPPORTED)),
         // skillQueueSvc.py invalidates its cache before fetching training slots.
         ("userSvc", "InvalidateMultiCharacterTrainingCache") => Ok(Value::None),
-        ("userSvc", "ActivateRenameCard" | "ActivateCharacterReSculpt" | "ReverseRedeem"
+        ("userSvc", "ReverseRedeem"
             | "ReportISKSpammer" | "CastUpvote" | "CastDownvote" | "ReportBot"
             | "CreateRedeemTokenQA")
         | ("communityTrackMgr", "change_qa_mode") => Err(notify_error(infinity_core::messages::account::ACTION_UNAVAILABLE)),
@@ -455,10 +351,6 @@ pub(super) fn root(call: &Call<'_>) -> Option<CallResult> {
         ("autoMoonMining", "RequestMiningDetails") => Err(notify_error(infinity_core::messages::mining::AUTO_MOON_MINING_UNAVAILABLE)),
         // OutputMaterialsSection iterates the per-cycle material dictionary.
         ("autoMoonMining", "RequestMiningCycleOutput") => Ok(Value::Dict(vec![])),
-
-        // ShowOtherTowers iterates the list; tower-specific views require real state.
-        ("posMgr", "GetControlTowers") => Ok(Value::list([])),
-        ("posMgr", "GetTowerSentrySettings" | "GetTowerNotificationSettings" | "GetStarbasePermissions" | "GetMoonForTower" | "GetConsumptionFactor") => Err(notify_error(infinity_core::messages::structures::STARBASE_UNAVAILABLE)),
 
         // mobilecollect/client/mobilecollect_svc.py:MobilecollectService.OnUnisdkBindMobileSucceed
         // ignores the reply and closes the open window.
@@ -530,11 +422,9 @@ pub(super) fn social(call: &Call<'_>) -> Option<CallResult> {
         ("charMgr", "SetActivityStatus") => Value::None,
         ("structureAssetSafety", "GetItemsInSafetyForCharacter" | "GetItemsInSafetyForCorp") => Value::list([]),
         ("bannedwords", "check_words_allowed") => Value::None,
-        ("corpStationMgr", "DoStandingCheckForStationService") => Value::None,
         ("RWManager", "solarsystem_contains_rw_instances") => Value::Bool(false),
         // lpStoreSvc.GetNearestDockableWithLPStoreForCorp looks up the corporation in this mapping.
         ("RWManager", "get_closest_rw_stations") => Value::Dict(vec![]),
-        ("dynamicBountyMgr", "GetOutputForClientSolarSystem") => Value::tuple([Value::None, Value::Bool(false)]),
         _ => return None,
     }))
 }

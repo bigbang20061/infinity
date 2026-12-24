@@ -1,5 +1,6 @@
 use super::*;
 use crate::space::drone::{DroneEffects, DroneOrder, DroneSpec};
+use infinity_core::consts::DRONE_STATE_IDLE;
 
 fn spec() -> DroneSpec {
     DroneSpec { type_id: 1, bandwidth: 5.0, scan_resolution: 100.0, control_range: 10000.0,
@@ -129,8 +130,13 @@ fn launch_state_waits_for_add_balls_boundary() {
     assert!(updates.try_recv().is_err());
     assert!(ack.try_recv().is_err());
     s.tick(2000);
-    assert!(updates.try_recv().is_ok());
-    assert_eq!(notices.try_recv().unwrap().0, "OnDroneStateChange");
+    let added = super::events::destiny(updates.try_recv().unwrap());
+    assert!(added.iter().any(|event| name(event) == b"AddBalls"));
+    super::events::fleet_snapshot(&mut updates);
+    assert!(matches!(updates.try_recv().unwrap(), crate::space::SceneDelivery::Notify {
+        event: "OnDroneStateChange", args
+    } if args == crate::services::effects::notify::drone_state(30, Some(20), Some(10), DRONE_STATE_IDLE, 1, Some(20), None)));
+    assert!(notices.try_recv().is_err());
     assert!(ack.try_recv().is_ok());
 }
 
@@ -173,6 +179,8 @@ fn controller_jam_invalidates_locked_drone_generation() {
 fn observer_bootstrap_only_registers_controlled_owned_drones() {
     let mut s = setup();
     s.insert(ball(11, Some(21), 0.0));
+    let (notify, mut notices) = mpsc::unbounded_channel();
+    s.registry.register_pilot(20, notify);
     s.insert(drone_ball(30));
     s.register_drone(30, spec(), effects(), Some(10), Some(20), false);
     s.insert(drone_ball(31));
@@ -183,6 +191,10 @@ fn observer_bootstrap_only_registers_controlled_owned_drones() {
     assert!(s.observe(1, 10, tx1, completed_2));
     let (completed_3, mut completion_3) = tokio::sync::oneshot::channel();
     assert!(s.observe(2, 11, tx2, completed_3));
+    s.announce_drone(30);
+    assert!(s.drone_order(30, 20, 10, DroneOrder::Assist(21)));
+    assert!(rx1.try_recv().is_err() && rx2.try_recv().is_err());
+    assert!(notices.try_recv().is_err());
     s.apply_scene_prefix(crate::space::collision::enabled());
     assert_eq!(completion_2.try_recv(), Ok(true));
     assert_eq!(completion_3.try_recv(), Ok(true));
@@ -200,6 +212,50 @@ fn observer_bootstrap_only_registers_controlled_owned_drones() {
     assert_eq!(fields.get("ownerID"), Some(&Value::Int(20)));
     assert_eq!(fields.get("controllerID"), Some(&Value::Int(10)));
     assert!(rows(&other).items().unwrap().is_empty());
+    super::events::fleet_snapshot(&mut rx1);
+    super::events::fleet_snapshot(&mut rx2);
+    assert!(rx1.try_recv().is_err() && rx2.try_recv().is_err());
+    assert!(notices.try_recv().is_err());
+}
+
+#[test]
+fn controller_destruction_orders_pending_scene_then_drone_loss_then_exit() {
+    use crate::space::SceneDelivery;
+    let mut s = setup();
+    let (notify, mut notices) = mpsc::unbounded_channel();
+    s.registry.register_pilot(20, notify);
+    s.insert(drone_ball(30));
+    s.register_drone(30, spec(), effects(), Some(10), Some(20), true);
+    let mut updates = watch(&mut s, 1, 10);
+    s.begin_destiny_batch();
+    s.command(30, |ball, stamp, _| {
+        ball.stop();
+        vec![event(stamp, "Stop", vec![Value::Int(30)])]
+    });
+    s.apply_scene_prefix(crate::space::collision::enabled());
+    assert!(updates.try_recv().is_err(), "movement remains pending until the drone notification");
+    assert!(s.destroy_ball(10).is_some());
+    let pending = super::events::destiny(updates.try_recv().unwrap());
+    assert_eq!(pending.iter().map(name).collect::<Vec<_>>(), vec![b"Stop".as_slice()]);
+    assert!(matches!(updates.try_recv().unwrap(), SceneDelivery::Notify {
+        event: "OnDroneStateChange", args
+    } if args == crate::services::effects::notify::drone_state(30, None, None, DRONE_STATE_IDLE, 1, None, None)));
+    assert!(matches!(updates.try_recv().unwrap(), SceneDelivery::Notify {
+        event: "OnDroneActivityChange", args
+    } if args == crate::services::effects::notify::drone_activity(30, None, None)));
+    s.apply_scene_prefix(crate::space::collision::enabled());
+    s.finish_destiny_batch();
+    let exit = super::events::destiny(updates.try_recv().unwrap());
+    let exit_names = exit.iter().map(name).collect::<Vec<_>>();
+    assert_eq!(exit_names, vec![b"Stop".as_slice(), b"TerminalPlayDestructionEffect", b"RemoveBalls", b"RemoveBalls"]);
+    let args = |index: usize| exit[index].items().unwrap()[1].items().unwrap()[1].items().unwrap();
+    assert_eq!(args(0), &[Value::Int(30)]);
+    assert_eq!(args(1)[0], Value::Int(10));
+    assert_eq!(args(2), &[Value::list([Value::Int(10)])]);
+    assert_eq!(args(3), &[Value::list([Value::Int(30)])]);
+    assert!(s.drone(30).is_some_and(|drone| drone.controller().is_none()));
+    assert!(updates.try_recv().is_err());
+    assert!(notices.try_recv().is_err(), "no unordered or duplicate control-lost event");
 }
 
 #[test]

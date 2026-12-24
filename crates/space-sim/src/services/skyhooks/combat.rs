@@ -1,6 +1,7 @@
 //! Real skyhook destruction, shared by combat death and lawful cleanup.
 //! Uses the ordinary resident combat snapshot, canonical kill report writer,
 //! positioned wreck/container inventory, loot rights and durable debris expiry.
+//! Private invCache.py stacks return home; only game.skyhook_reagents feeds loot.
 //! Damage cycles never call this service; only irreversible lifecycle endpoints do.
 use std::sync::Arc;
 use infinity_storage::{Executor,dao::{items::{inventory,parent_locks::{LockRequest,LockStrength}},skyhooks::{self,SkyhookRow}}};
@@ -23,6 +24,7 @@ async fn destroy_with_report<X:Send>(ex:&(impl Executor+?Sized),outbox:&mut Outb
     let mut roots=vec![row.item_id];roots.extend(row.silo_id);roots.sort_unstable();
     let requests:Vec<_>=roots.iter().map(|&item_id|LockRequest{item_id,strength:LockStrength::Update}).collect();
     let _locked=infinity_service::items::custody::lock_items(ex,&resources.sde,&requests,&[]).await?;
+    crate::services::customs::loss::move_private(ex,outbox,&resources.sde,row.item_id,None).await?;
     let stocks=skyhooks::stocks(ex,row.item_id).await.map_err(db_err)?;
     let amounts:Vec<_>=stocks.iter().map(|s|(s.type_id,s.secure+s.surplus)).collect();
     let root=crate::services::inventory::persistent_debris::create_drop(ex,&resources.sde,crate::services::inventory::persistent_debris::DropSource{item:row.item_id,corporation:row.corporation_id,system:row.system_id,type_id:TYPE_SKYHOOK},[row.x,row.y,row.z],now,&amounts,true,killmail).await?;

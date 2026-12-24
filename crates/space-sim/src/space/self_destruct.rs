@@ -27,6 +27,7 @@ pub(super) struct Countdown {
     membership: u64,
     serial: u64,
     type_id: i32,
+    detached: bool,
 }
 
 enum Notice { Started(Value), Aborted, Immediate }
@@ -72,6 +73,12 @@ impl System {
         }
     }
 
+    /// Connection loss transfers an already-armed countdown to this exact
+    /// physical hull; its original serial still fences every timer callback.
+    pub(crate) fn retain_self_destruct(&mut self, ship: i64) {
+        if let Some(countdown) = self.self_destructs.get_mut(&ship) { countdown.detached = true; }
+    }
+
     pub(super) fn cancel_pilot_self_destruct(&mut self, character: i64) {
         if let Some(ship) = self.pilot_ball(character).map(|ball| ball.id) {
             self.cancel_self_destruct(ship);
@@ -98,11 +105,18 @@ impl System {
 fn deadline(actor: &mut System, countdown: Countdown, db: crate::db::Db) {
     let ship = countdown.lease.ship;
     if !actor.self_destructs.get(&ship).is_some_and(|live| live.serial == countdown.serial) { return; }
-    let Some(binding) = countdown.binding.upgrade() else {
-        actor.cancel_self_destruct(ship);
-        return;
+    let detached = actor.self_destructs[&ship].detached;
+    let valid = if detached {
+        actor.system_id() == countdown.lease.system
+            && actor.pilot_ball(countdown.lease.character).is_some_and(|ball|
+                ball.id == ship && ball.owner_id == countdown.lease.character)
+            && actor.persistent_generation(ship) == Some(countdown.membership)
+            && actor.combat_membership_generation(ship) == Some(countdown.membership)
+            && actor.combat_phase(ship) == Some(super::combat::CombatPhase::Live)
+    } else {
+        countdown.binding.upgrade().is_some_and(|binding| actor.self_destruct_identity(&countdown, &binding))
     };
-    if !actor.self_destruct_identity(&countdown, &binding) {
+    if !valid {
         actor.cancel_self_destruct(ship);
         return;
     }
@@ -154,6 +168,7 @@ impl World {
                     deadline: actor.safe_logoff_sim_time() + time::filetime_ticks_from_seconds(COUNTDOWN_SECONDS) },
                 binding: Arc::downgrade(&binding), membership,
                 serial: super::targeting::next_generation(),
+                detached: false,
                 type_id: actor.pilot_ball(expected.character_id).map(|ball| ball.type_id)
                     .ok_or_else(|| notify_error(labels::NOT_CURRENT_SHIP))?,
             };

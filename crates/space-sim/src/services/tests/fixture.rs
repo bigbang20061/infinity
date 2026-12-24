@@ -3,7 +3,11 @@ use crate::db::Db;
 use infinity_storage::Error;
 #[cfg(any(feature = "tests-ships", feature = "tests-gateway"))]
 pub(crate) mod travel;
+#[cfg(any(feature = "tests-combat", feature = "tests-social", feature = "tests-economy", feature = "tests-effects", feature = "tests-ships", feature = "tests-space", feature = "tests-slash", feature = "tests-services"))]
+pub(crate) mod progress;
 #[cfg(any(feature = "tests-content", feature = "tests-social"))] pub(in crate::services) mod skills; #[cfg(all(feature = "tests-content", feature = "tests-services", any(feature = "tests-gateway", all(feature = "tests-combat", feature = "tests-ships"))))] pub(in crate::services) mod combat; #[cfg(feature = "tests-content")] pub(in crate::services) mod identity; #[cfg(any(feature = "tests-economy", feature = "tests-social"))] pub(in crate::services) mod mining; #[cfg(any(feature = "tests-content", feature = "tests-social"))] pub(in crate::services) mod scanning;
+#[cfg(all(feature = "tests-ships", feature = "tests-runtime"))] pub(in crate::services) mod connected_owner;
+#[cfg(any(feature = "tests-effects", feature = "tests-combat", feature = "tests-ships", feature = "tests-inventory", feature = "tests-skills", feature = "tests-economy", feature = "tests-social", feature = "tests-content", feature = "tests-slash", feature = "tests-services", feature = "tests-space", feature = "tests-lua", feature = "tests-storage", feature = "tests-gateway", feature = "tests-runtime", feature = "tests-sde"))] pub(crate) mod facwar;
 #[cfg(feature = "tests-effects")]
 pub(in crate::services) async fn resident_module_condition(
     world: &crate::space::World, system: i64, ship: i64, module: i64,
@@ -14,10 +18,8 @@ pub(in crate::services) async fn resident_module_condition(
             infinity_core::consts::dogma::ATTR_HULL_DAMAGE), online, active))
     })).await.flatten().flatten()
 }
-
 #[cfg(any(feature = "tests-effects", feature = "tests-combat", feature = "tests-ships", feature = "tests-inventory", feature = "tests-skills", feature = "tests-economy", feature = "tests-social", feature = "tests-content", feature = "tests-slash", feature = "tests-services", feature = "tests-space", feature = "tests-lua", feature = "tests-storage", feature = "tests-gateway", feature = "tests-runtime"))]
 use std::{future::Future, pin::Pin};
-
 #[cfg(any(feature = "tests-lua", feature = "tests-gateway", feature = "tests-content", feature = "tests-combat", feature = "tests-economy", feature = "tests-storage", feature = "tests-social", feature = "tests-slash", feature = "tests-runtime", feature = "tests-ships", feature = "tests-space", feature = "tests-effects"))]
 pub(crate) fn install_required_killmark_content(root: &std::path::Path) {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lua");
@@ -48,13 +50,8 @@ pub(crate) async fn organization_content(db: &Db, sde: &std::sync::Arc<infinity_
         crate::services::alliances::policy::prepare().unwrap();
         return;
     }
-    let root = std::env::temp_dir().join(format!("organization-content-{}", crate::handshake::random_u64()));
-    std::fs::create_dir_all(&root).unwrap();
-    install_required_killmark_content(&root);
-    let mut config = infinity_config::Config::load(std::mem::size_of::<crate::dao::mining_ledger::progress::ProgressLog>()).unwrap();
-    config.lua.scripts_dir = root.to_string_lossy().into_owned();
+    let config = infinity_config::Config::load(std::mem::size_of::<crate::dao::mining_ledger::progress::ProgressLog>()).unwrap();
     start_content_host(&config, db, sde, world).await;
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Drop one owned singleton through the real bound ship RPC adapter.
@@ -267,20 +264,6 @@ pub(crate) async fn cleanup_progress(tx: &crate::db::Transaction<'_>, owner_ids:
     Ok(())
 }
 
-/// Remove characterless combat events for exact captured entity incarnations.
-#[cfg(any(feature = "tests-combat", feature = "tests-social", feature = "tests-economy", feature = "tests-effects", feature = "tests-ships", feature = "tests-space", feature = "tests-slash", feature = "tests-services"))]
-pub(crate) async fn cleanup_entity_progress(tx: &crate::db::Transaction<'_>, entities: &[(i64, String)]) -> Result<Vec<String>, Error> {
-    let mut ids_all = Vec::new();
-    for (item, incarnation) in entities {
-        let rows = tx.query("SELECT event_id::text AS id FROM game.progress_events WHERE subject_character_id IS NULL AND kind IN ('DamageApplied', 'RemoteRepairApplied', 'WarpScrambleApplied', 'CombatActionsApplied') AND (payload->kind->'target'->>'item_id')::bigint=$1 AND payload->kind->'target'->'incarnation'=$2::text::jsonb", &[item, incarnation]).await?;
-        let ids: Vec<String> = rows.iter().map(|row| row.get("id")).collect();
-        tx.execute("DELETE FROM game.progress_deliveries WHERE event_id::text=ANY($1)", &[&ids]).await?;
-        let deleted = tx.execute("DELETE FROM game.progress_events WHERE event_id::text=ANY($1)", &[&ids]).await?;
-        assert_eq!(deleted as usize, ids.len(), "captured entity events were not all removed");
-        ids_all.extend(ids);
-    }
-    Ok(ids_all)
-}
 
 #[cfg(any(feature = "tests-effects", feature = "tests-combat", feature = "tests-social", feature = "tests-lua"))]
 pub(crate) async fn cleanup_killmail_rewards(tx: &crate::db::Transaction<'_>, kills: &[i64]) -> Result<(), Error> {
@@ -436,6 +419,16 @@ pub(in crate::services) async fn assert_recovery_jobs_rolled_back(db: &Db, captu
 pub(crate) fn cleanup<'a>(db: &'a Db, fixture: Fixture) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> { Box::pin(async move {
     db.transaction(|tx, _: &mut ()| Box::pin(async move {
         cleanup_recovery(tx, fixture.character).await?;
+        tx.execute("DELETE FROM game.ess_autopay_history WHERE character_id = $1", &[&fixture.character]).await?;
+        tx.execute("DELETE FROM game.ess_bank_thefts WHERE character_id = $1", &[&fixture.character]).await?;
+        tx.execute("DELETE FROM game.ess_main_bank_contributions WHERE character_id = $1", &[&fixture.character]).await?;
+        facwar::owner(tx, 1, fixture.character).await?;
+        tx.execute("DELETE FROM game.ship_adaption_accepted WHERE character_id = $1", &[&fixture.character]).await?;
+        tx.execute("DELETE FROM game.ship_adaption_intervals WHERE character_id = $1", &[&fixture.character]).await?;
+        tx.execute("DELETE FROM game.ship_adaption_missions WHERE character_id = $1", &[&fixture.character]).await?;
+        tx.execute("DELETE FROM game.ship_adaption_nodes WHERE character_id = $1", &[&fixture.character]).await?;
+        tx.execute("DELETE FROM game.ship_adaption_chips WHERE character_id = $1", &[&fixture.character]).await?;
+        tx.execute("DELETE FROM game.ship_adaption_characters WHERE character_id = $1", &[&fixture.character]).await?;
         cleanup_progress(tx, &[fixture.account, fixture.character], &[fixture.character]).await?;
         tx.execute("DELETE FROM game.account_clone_grade_audit WHERE user_id = $1 OR actor_user_id = $1", &[&fixture.account]).await?;
         tx.execute("DELETE FROM game.jobs WHERE job_id = $1", &[&format!("subscription.clone_grade.expire:{}", fixture.account)]).await?;
@@ -488,6 +481,7 @@ pub(in crate::services) async fn cleanup_corporation(db: &Db, corporation: i64, 
         let members = members.to_vec();
         Box::pin(async move {
             cleanup_progress(tx, &[corporation], &[corporation]).await?;
+            facwar::owner(tx, 2, corporation).await?;
             tx.execute("DELETE FROM game.bill_autopay WHERE owner_id = $1", &[&corporation]).await?;
             tx.execute("DELETE FROM game.bills WHERE debtor_id = $1 OR creditor_id = $1", &[&corporation]).await?;
             tx.execute("DELETE FROM game.items WHERE owner_id = $1", &[&corporation]).await?;
@@ -689,6 +683,7 @@ pub(crate) async fn cleanup_ship(db: &Db, world: Option<&crate::space::World>, f
         tx.execute("DELETE FROM game.progress_deliveries WHERE event_id IN (SELECT event_id FROM game.progress_events WHERE kind = 'ItemsMoved' AND (payload->'ItemsMoved'->>'item_id')::bigint = ANY($1))", &[&ids]).await?;
         tx.execute("DELETE FROM game.progress_events WHERE kind = 'ItemsMoved' AND (payload->'ItemsMoved'->>'item_id')::bigint = ANY($1)", &[&ids]).await?;
         cleanup_progress(tx, &[fixture.account, fixture.character], &[fixture.character]).await?;
+        facwar::owner(tx, 1, fixture.character).await?;
         tx.execute("DELETE FROM game.pending_reloads WHERE owner_id = $1 AND (ship_id = ANY($2) OR source_location_id = ANY($2))", &[&fixture.character, &ids]).await?;
         tx.execute("DELETE FROM game.module_charges WHERE ship_id = ANY($1)", &[&ids]).await?;
         tx.execute("DELETE FROM game.weapon_banks WHERE ship_id = ANY($1)", &[&ids]).await?;
@@ -748,10 +743,10 @@ pub(in crate::services) fn assert_consumed(before: &CarriedSnapshot, after: &Car
     assert_eq!((added[0].1, added[0].2.as_str()), (if destroyer.is_some() { 57 } else { 56 }, data.as_str()));
 }
 
-#[cfg(any(feature = "tests-effects", feature = "tests-combat", feature = "tests-social", feature = "tests-economy", feature = "tests-ships", feature = "tests-space", feature = "tests-slash", feature = "tests-services", feature = "tests-content"))]
+#[cfg(any(feature = "tests-effects", feature = "tests-combat", feature = "tests-social", feature = "tests-economy", feature = "tests-ships", feature = "tests-space", feature = "tests-slash", feature = "tests-services", feature = "tests-lua"))]
 /// Bind cold law for every character and ship pair. The slice is the original
 /// identity list; it adds no owner policy.
-pub(in crate::services) async fn bind_cold(world: &std::sync::Arc<crate::space::World>, system: i64, ship_type: i32, pairs: &[(i64, i64)]) {
+pub(crate) async fn bind_cold(world: &std::sync::Arc<crate::space::World>, system: i64, ship_type: i32, pairs: &[(i64, i64)]) {
     for (character, ship) in pairs.iter().copied() {
         let inputs = crate::services::crimewatch::law::cold_inputs(world, world.sde(), character, ship_type).await.unwrap();
         assert!(world.with(system, move |s| s.bind_cold_law(ship, s.combat_membership_generation(ship).unwrap(), inputs)).await.unwrap());

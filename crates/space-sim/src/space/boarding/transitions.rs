@@ -50,6 +50,24 @@ pub(crate) struct PreparedTarget {
 
 use infinity_storage::dao::items::boarding::{Recovery, RecoveryPlan};
 
+fn stores_old(plan: &RecoveryPlan) -> bool {
+    matches!(plan, RecoveryPlan::Store { .. } | RecoveryPlan::Array { store_old: true, .. })
+}
+
+fn creates_capsule(plan: &RecoveryPlan) -> bool {
+    matches!(plan, RecoveryPlan::Store { .. } | RecoveryPlan::Eject { .. } | RecoveryPlan::Array { target: None, .. })
+}
+
+fn transition_roots(plan: &RecoveryPlan) -> Vec<i64> {
+    match *plan {
+        RecoveryPlan::Board { old, target, .. } => vec![old, target],
+        RecoveryPlan::Store { old, host, .. } | RecoveryPlan::Array { old, host, target: None, .. } => vec![old, host],
+        RecoveryPlan::BoardStored { old, host, target, .. }
+        | RecoveryPlan::Array { old, host, target: Some((target, _)), .. } => vec![old, host, target],
+        RecoveryPlan::Eject { old, .. } => vec![old],
+    }
+}
+
 fn same_actor(s: &System, gate: &Arc<tokio::sync::Mutex<()>>) -> bool {
     s.snapshot_context.as_ref().is_some_and(|context| Arc::ptr_eq(&context.gate, gate))
 }
@@ -304,7 +322,7 @@ impl BoardSettlement {
     }
 
     async fn retire_stale(&self, world: &World, old: i64, old_row: Option<&infinity_storage::dao::items::space_ships::FreeShip>) -> bool {
-        let stored = matches!(self.plan, RecoveryPlan::Store { .. });
+        let stored = stores_old(&self.plan);
         let prepared = if stored { None } else {
             let Some(row) = old_row else { return false };
             let Ok(ship) = balls::unpiloted(&self.db, self.sde.clone(), row).await else { return false };
@@ -359,15 +377,8 @@ impl BoardSettlement {
             &self.entries.iter().map(|(_, state)| state.item_id).collect::<Vec<_>>()).await {
             return false;
         }
-        let old = match self.plan {
-            RecoveryPlan::Board { old, .. } | RecoveryPlan::Store { old, .. } | RecoveryPlan::BoardStored { old, .. } | RecoveryPlan::Eject { old, .. } => old,
-        };
-        let roots = match self.plan {
-            RecoveryPlan::Board { old, target, .. } => vec![old, target],
-            RecoveryPlan::Store { old, host, .. } => vec![old, host],
-            RecoveryPlan::BoardStored { old, host, target, .. } => vec![old, host, target],
-            RecoveryPlan::Eject { old, .. } => vec![old],
-        };
+        let roots = transition_roots(&self.plan);
+        let old = roots[0];
         let character = self.character;
         let plan = self.plan.clone();
         let facts = self.facts.clone();
@@ -381,7 +392,7 @@ impl BoardSettlement {
                 use infinity_storage::dao::items::{deliveries, inventory, parent_locks::{LockRequest, LockStrength}};
                 use infinity_service::items::custody::{lock_items, parent_requests}; use infinity_service::call::db_err;
                 infinity_storage::dao::characters::selection::lock_character(tx, character).await.map_err(db_err)?;
-                let selected = if matches!(plan, RecoveryPlan::Store { .. } | RecoveryPlan::Eject { .. }) {
+                let selected = if creates_capsule(&plan) {
                     infinity_storage::dao::characters::selection::ship_id(tx, character).await.map_err(db_err)?
                 } else { None };
                 let lineages = deliveries::ancestry_many(tx, &roots).await.map_err(db_err)?;
@@ -407,7 +418,7 @@ impl BoardSettlement {
                 let outcome = boarding::recovery(tx, &plan).await.map_err(db_err)?;
                 if let Recovery::Committed { target, old } = &outcome {
                     if locks.row(target.item_id).is_none() || old.as_ref().is_some_and(|row| locks.row(row.item_id).is_none())
-                        || (matches!(plan, RecoveryPlan::Store { .. } | RecoveryPlan::Eject { .. }) && selected != Some(target.item_id)) {
+                        || (creates_capsule(&plan) && selected != Some(target.item_id)) {
                         return Err(CallError::Internal(anyhow::anyhow!("unlocked ship transition recovery")));
                     }
                 }
@@ -455,7 +466,7 @@ impl BoardSettlement {
             let Ok(target) = balls::piloted(&self.db, self.sde.clone(), target_row, self.character, security).await else { return false };
             let transition = if reserved {
                 let retained = infinity_core::poison::lock_or_exit(self.retained.lock()).clone();
-                let old_prepared = if matches!(self.plan, RecoveryPlan::Store { .. }) {
+                let old_prepared = if stores_old(&self.plan) {
                     Some(PreparedOld::Stored { id: old })
                 } else if let Some(retained) = retained {
                     let Some(row) = old_row.as_ref() else { return false };
@@ -493,7 +504,7 @@ impl BoardSettlement {
                 let receiver_live = infinity_core::poison::lock_or_exit(self.receipt.lock()).as_ref().is_some_and(|(sender, _)| !sender.is_closed());
                 if !receiver_live { self.finish(Err("ship transition caller disconnected")); return true; }
                 CommittedTransition {
-                    old: Some(if matches!(self.plan, RecoveryPlan::Store { .. }) {
+                    old: Some(if stores_old(&self.plan) {
                         CommittedOld::StoredFresh { id: old }
                     } else {
                         let Some(row) = old_row.as_ref() else { return false };
@@ -550,12 +561,7 @@ where
         state.loaded.clear();
         (*token, state)
     }).collect();
-    let mut ships = match plan {
-        RecoveryPlan::Board { old, target, .. } => vec![old, target],
-        RecoveryPlan::Store { old, host, .. } => vec![old, host],
-        RecoveryPlan::BoardStored { old, target, host, .. } => vec![old, target, host],
-        RecoveryPlan::Eject { old, .. } => vec![old],
-    };
+    let mut ships = transition_roots(&plan);
     match transition.ship_hold.as_ref() {
         Some(TransitionShipHold::One(guard)) => ships.push(guard.ship()),
         Some(TransitionShipHold::Many(guards)) => ships.extend(guards.ships()),

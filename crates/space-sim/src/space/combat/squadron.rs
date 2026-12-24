@@ -5,6 +5,7 @@
 //! firing while the surviving members stay damageable. The wire projection is a
 //! single live squadron ball: `((front_fraction, 0.0, filetime), 1.0, 1.0)`.
 //! Ordinary ships and drones keep the unchanged single `Condition` authority.
+//! A reinforced customs office checkpoints its shield at the recharge restart time.
 
 use std::collections::BTreeSet;
 
@@ -246,10 +247,17 @@ pub(crate) fn capture(system: &super::super::System, ship: i64, persistent: bool
         _ => (record.health.single()?, record.revision, at),
     };
     if revision == record.saved_revision { return None; }
-    let dt = sampled_at.saturating_sub(condition.shield_at).max(0) as f64 / super::FILETIME_SECOND as f64;
+    let (shield, sampled_at) = if system.customs_shield_frozen(ship) {
+        // Until the transition commits there is no safe timestamp to save:
+        // leave this revision dirty rather than starting recharge at the hit.
+        (condition.now[0], system.customs_deadline(ship)?)
+    } else {
+        let dt = sampled_at.saturating_sub(condition.shield_at).max(0) as f64 / super::FILETIME_SECOND as f64;
+        (super::recharge(condition.now[0], condition.stats.max[0], condition.stats.shield_tau_ms, dt), sampled_at)
+    };
     Some(DirtyConditionCapture::Single(SingleCapture {
         item_id: ship, generation: record.membership_generation, revision,
-        shield: super::recharge(condition.now[0], condition.stats.max[0], condition.stats.shield_tau_ms, dt),
+        shield,
         armor_damage: condition.stats.max[1] - condition.now[1],
         hull_damage: condition.stats.max[2] - condition.now[2], sampled_at,
     }))

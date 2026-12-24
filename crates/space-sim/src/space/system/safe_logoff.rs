@@ -18,6 +18,23 @@ impl System {
         self.pilots.get(&character)?.binding.clone()
     }
 
+    /// Retained hulls relinquish the old transport's strong binding so a new
+    /// connection can bind before presence preparation, without replacing a ball.
+    pub(crate) fn detach_retained_binding(&mut self, character: i64, ship: i64) {
+        if let Some(pilot) = self.pilots.get_mut(&character).filter(|pilot| pilot.ship_id == ship) {
+            pilot.binding = None;
+            self.forget_force_field(ship);
+            self.refresh_force_field(ship);
+        }
+    }
+
+    pub(crate) fn rebind_retained_pilot(&mut self, character: i64, ship: i64) {
+        let binding = self.world.upgrade().and_then(|world| world.bindings.binding(character));
+        if let Some(pilot) = self.pilots.get_mut(&character).filter(|pilot| pilot.ship_id == ship) {
+            pilot.binding = binding;
+        }
+    }
+
     /// Confirmed client localization labels for currently resident actor facts.
     pub(crate) fn safe_logoff_actor_conditions(&self, character: i64, ship: i64) -> Vec<&'static str> {
         let mut conditions = Vec::new();

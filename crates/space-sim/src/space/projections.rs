@@ -56,7 +56,8 @@ impl System {
     /// fit and outputs are not rebuilt.
     pub(crate) fn upsert_projection(&mut self, target: i64, projection: Projection) {
         if !self.contains(target) || !self.contains(projection.source_ship) { return; }
-        if self.recloning_protected(target, infinity_core::time::filetime_now())
+        if (self.force_field_blocks(projection.source_ship, target)
+            || self.recloning_protected(target, infinity_core::time::filetime_now()))
             && self.projection_sde.as_ref().and_then(|sde| sde.dogma.effect(projection.effect_id))
                 .is_some_and(|effect| effect.is_offensive) { return; }
         let previous = self.take_projection(projection.source);
@@ -117,6 +118,17 @@ impl System {
         for id in modules { self.remove_projection(id); }
     }
 
+    pub(super) fn stop_field_projections(&mut self, ship: i64) {
+        let sde = self.projection_sde.as_ref();
+        let sources: Vec<_> = self.projections.iter().flat_map(|(&target, list)| {
+            list.iter().filter_map(move |p| {
+                ((p.source_ship == ship || target == ship) && p.source_ship != target
+                    && sde.and_then(|sde| sde.dogma.effect(p.effect_id))
+                        .is_some_and(|effect| effect.is_offensive)).then_some(p.source)
+            })
+        }).collect();
+        for source in sources { self.remove_projection(source); }
+    }
     /// Remove all outgoing projections of a departing source.
     pub(crate) fn remove_projections_from(&mut self, source_ship: i64) {
         let modules: Vec<_> = self.projections.values().flatten()

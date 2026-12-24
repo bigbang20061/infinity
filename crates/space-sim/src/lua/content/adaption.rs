@@ -1,6 +1,10 @@
-//! Typed adaptation catalogue projected from one retained publisher bundle.
-//! Inventory and NPC corporation references use the server SDE. Node task and
-//! effect semantics remain unavailable; layout occurrences are not deduplicated.
+//! Typed adaptation catalogue projected from one retained publisher bundle,
+//! mirroring shipAdaptionSystem/client/ui/adaptTreeSvc.py. Inventory and NPC
+//! corporation references use the server SDE. The complete compiler preserves
+//! ordered layout occurrences, mission predicates and tier costs; it does not
+//! execute missions or apply skills. Historical chip-only archives stay frozen.
+//! NPC hull eligibility is explicit server-authored content, validated against
+//! the live SDE at startup, not a retail isNPCShip flag or runtime heuristic.
 
 use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{bail, ensure, Context, Result};
@@ -8,6 +12,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use infinity_sde::Sde;
 use super::bundle::Bundle;
+
+pub(crate) mod raw;
+pub(crate) mod tasks;
+mod complete;
+mod topology;
 
 /// Root layout occurrences use -1 for the absent parent in decoded tree data.
 const ROOT_PARENT: i64 = -1;
@@ -74,6 +83,8 @@ struct Quote { default: i64, overrides: BTreeMap<i64, i64> }
 pub(crate) struct Definitions {
     chip_types: Vec<i32>, trees: BTreeSet<u32>, quotes: BTreeMap<i32, Quote>,
     issuers: BTreeSet<i64>, messages: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    raw: Option<raw::Catalogue>,
 }
 impl Definitions {
     pub(crate) fn chip_types(&self) -> &[i32] { &self.chip_types }
@@ -84,8 +95,30 @@ impl Definitions {
     }
     pub(crate) fn quoted_count(&self) -> usize { self.quotes.len() }
     pub(crate) fn message(&self, key: &str) -> Option<&str> { self.messages.get(key).map(String::as_str) }
+    /// Absent for historical chip-only packages; never reconstructed on decode.
+    pub(crate) fn catalogue(&self) -> Option<&raw::Catalogue> { self.raw.as_ref() }
+    /// The sorted server-authored NPC hull groups frozen in this generation.
+    pub(crate) fn npc_ship_groups(&self) -> &[i32] {
+        self.raw.as_ref().map_or(&[], |catalogue| catalogue.npc_ship_groups.as_slice())
+    }
+    pub(crate) fn npc_ship_group(&self, group_id: i32) -> bool {
+        self.npc_ship_groups().binary_search(&group_id).is_ok()
+    }
+    /// Resolve the actual NPC type from immutable startup data, never the database.
+    pub(crate) fn npc_ship_type(&self, sde: &Sde, type_id: i32) -> bool {
+        sde.types.get(type_id).and_then(|ty| ty.group_id)
+            .is_some_and(|group| self.npc_ship_group(group))
+    }
+    pub(crate) fn node(&self, id: u32) -> Option<&raw::Node> { self.raw.as_ref()?.nodes.get(&id) }
+    pub(crate) fn tree(&self, id: u32) -> Option<&raw::Tree> { self.raw.as_ref()?.trees.get(&id) }
+    pub(crate) fn purchase(&self, id: u32) -> Option<&raw::Purchase> { self.raw.as_ref()?.published_nodes.get(&id) }
     pub(super) fn compatible(&self, previous: &Self) -> bool {
         previous.chip_types.iter().all(|id| self.chip_types.binary_search(id).is_ok())
+            && previous.raw.as_ref().is_none_or(|old| self.raw.as_ref().is_some_and(|new| {
+                old.published_nodes.iter().all(|(id, purchase)| {
+                    new.published_nodes.get(id) == Some(purchase) && old.nodes.get(id) == new.nodes.get(id)
+                })
+            }))
     }
 }
 fn item(sde: &Sde, id: i32) -> Result<()> {
@@ -193,7 +226,39 @@ pub(super) fn build(bundle: &Bundle, sde: &Sde, messages: BTreeMap<String, Strin
         }
         quotes.insert(id, Quote { default: chip.default.lp, overrides });
     }
-    Ok(Definitions { chip_types, trees, quotes, issuers, messages })
+    Ok(Definitions { chip_types, trees, quotes, issuers, messages, raw: None })
+}
+
+/// Versioned server-authored eligibility policy; names are not runtime inputs.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NpcShipGroupPolicy {
+    pub(crate) version: u32,
+    pub(crate) source: String,
+    pub(crate) group_ids: Vec<i32>,
+}
+
+pub(crate) fn parse_npc_ship_groups(bytes: &[u8]) -> Result<NpcShipGroupPolicy> {
+    let policy: NpcShipGroupPolicy = serde_json::from_slice(bytes)?;
+    ensure!(policy.version == 1 && !policy.source.trim().is_empty(), "unsupported NPC hull policy");
+    Ok(policy)
+}
+
+pub(crate) fn validate_npc_ship_groups(sde: &Sde, groups: &[i32]) -> Result<()> {
+    ensure!(!groups.is_empty(), "empty NPC hull policy");
+    let mut unique = BTreeSet::new();
+    for &group in groups {
+        ensure!(sde.types.group(group).and_then(|row| row.category_id) == Some(infinity_core::consts::CATEGORY_ENTITY),
+            "NPC hull group {group} is missing or is not Entity");
+        ensure!(unique.insert(group), "duplicate NPC hull group {group}");
+    }
+    Ok(())
+}
+
+/// New node-capable package compilers opt in explicitly; the chip-only compiler
+/// continues to emit its original byte representation and fingerprint.
+pub(super) fn build_complete(bundle: &Bundle, sde: &Sde, messages: BTreeMap<String, String>, npc_ship_groups: &[i32]) -> Result<Definitions> {
+    complete::build(bundle, sde, messages, npc_ship_groups)
 }
 
 #[cfg(all(test, feature = "tests-lua"))]

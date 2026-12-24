@@ -90,6 +90,14 @@ async fn real_mission_settles_current_corporation_once_and_rolls_back_failure() 
         let started = infinity_core::time::filetime_now();
         super::finish(&mut client, &mission, agent, None).await.unwrap();
         let finished = infinity_core::time::filetime_now();
+        let completions = crate::db::outbox::tests::events(&db, "MissionCompleted", pilot.character).await;
+        assert!(matches!(completions.last(), Some(crate::lua::events::GameEvent::MissionCompleted {
+            char_id, agent_id, mission_id, details: Some(details),
+        }) if *char_id == pilot.character && *agent_id == agent.id && *mission_id == mission.mission_id
+            && details.accepted_at == Some(at) && details.is_security == Some(true)
+            && (started..=finished).contains(&details.occurred_at)
+            && details.context.is_some_and(|context| context.origin == infinity_service::facts::FactOrigin::Natural
+                && context.corporation_id == Some(current) && context.ship_id.is_none() && context.ship_type_id.is_none())));
         let facts = crate::db::outbox::tests::events(&db, "LoyaltyPointsEarned", pilot.character).await;
         assert_eq!(facts.len(), before + 1);
         assert!(matches!(&facts[before], crate::lua::events::GameEvent::LoyaltyPointsEarned { char_id, issuer_id, amount, reason: infinity_service::facts::LoyaltyReason::MissionReward, occurred_at, context }
@@ -111,6 +119,7 @@ async fn real_mission_settles_current_corporation_once_and_rolls_back_failure() 
         assert!(super::finish(&mut client, &mission, agent, None).await.is_err());
         assert_eq!(crate::db::outbox::tests::events(&db, "LoyaltyPointsEarned", pilot.character).await.len(), before + 1);
         assert_eq!(crate::db::outbox::tests::events(&db, "LoyaltyPointsEarned", current).await.len(), corp_before);
+        assert_eq!(crate::db::outbox::tests::events(&db, "MissionCompleted", pilot.character).await.len(), completions.len());
         assert_eq!(infinity_economy::wallets::balance(&db, pilot.character).await.unwrap(), infinity_core::isk::IskAmount::from_isk(gross_isk as f64 * 0.75).unwrap());
         assert_eq!(infinity_storage::dao::wallets::loyalty::balance(&db, current, agent.corp_id).await.unwrap(), Some(corp_lp));
         // An authored trade offer exercises the production hand-in path, rather

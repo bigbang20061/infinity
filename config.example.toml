@@ -268,6 +268,9 @@ history_days = 90                   # server completed-job history retention
 [fleets]
 reconnect_timeout_secs = 120        # server seat-retention policy, 1..=120; client stops reconnecting after two minutes
 
+[random_jump]
+block_safety_green = false          # server policy: refuse random-jump filaments at green safety only when enabled
+
 [corporations]
 min_management_skill_level = 1      # existing minimum Corporation Management skill level
 initial_shares = 1000               # founding and one-time NULL-total startup backfill; later changes do not alter issued totals
@@ -324,6 +327,36 @@ loaded_snapshot_failure_periods = 3
 [bounty]
 kill_right_lifetime_days = 30       # server kill-right lifetime policy
 kill_right_suspect_secs = 900        # server kill-right activation policy
+
+# Server-authored ESS/DBS balance and bank access policy. No PvP-loss input.
+[ess]
+min_output_ppm = 1000000
+max_output_ppm = 2000000
+equilibrium_ppm = 1500000
+time_interval_seconds = 86400
+target_daily_bounty_isk = 1000000000
+max_step_down_ppm = 100000
+idle_step_ppm = 50000
+direct_basis_points = 6000
+main_basis_points = 3900
+reserve_basis_points = 100
+main_theft_payout_basis_points = 8000 # independent of bounty allocation
+autopayment_interval_seconds = 9900
+buffer_time_seconds = 360
+reserve_pulse_interval_seconds = 60
+reserve_bank_max_payout_isk = 15000000
+reserve_bank_time_access_factor = 1.5
+reserve_window_access_factor = 1.5
+reserve_payout_exponent_lead = 2.0
+reserve_payout_exponent_tail = 2.0
+reserve_payout_padding_value = 0.0
+early_payout_threshold_factor = 0.6666666666666666
+late_payout_threshold_factor = 0.3333333333333333
+
+# Organization transition and raw member-standing server policy.
+[facwar]
+transition_seconds = 86400
+minimum_member_standing = -5.0
 
 [telemetry]
 # B batches occurrence counts; D also delivers detailed reports.

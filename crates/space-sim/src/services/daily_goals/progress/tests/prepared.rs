@@ -42,11 +42,11 @@ async fn real_prepared_receipts_preserve_cascades_and_replay() {
     let version = format!("prepared-test-{nonce}");
     let root = std::env::temp_dir().join(format!("daily-prepared-{nonce}"));
     std::fs::create_dir_all(root.join("content/daily_goals/data")).unwrap();
-    let script = include_str!("../../../../../lua/daily_goals.lua").replace("content_version = \"2\"", &format!("content_version = \"{version}\""));
+    let script = include_str!("../../../../../lua/daily_goals.lua").replace("content_version = \"3\"", &format!("content_version = \"{version}\""));
     let data = include_str!("../../../../../lua/content/daily_goals/data/daily_goals.json")
-        .replacen("\"version\": \"2\"", &format!("\"version\": \"{version}\""), 1)
+        .replacen("\"version\": \"3\"", &format!("\"version\": \"{version}\""), 1)
         .replace("[\"npc\",\"damage\",\"loyalty\"]", "[\"damage\"]")
-        .replace("[\"scan\",\"jump\"]", "[\"jump\"]")
+        .replace("[\"scan\",\"jump\",\"fw_capture\",\"fw_defend\"]", "[\"jump\"]")
         .replace("\"key\":\"jump\",\"target\":5", "\"key\":\"jump\",\"target\":1")
         .replace("\"key\":\"bonus\",\"target\":2", "\"key\":\"bonus\",\"target\":1");
     std::fs::write(root.join("daily_goals.lua"), script).unwrap();

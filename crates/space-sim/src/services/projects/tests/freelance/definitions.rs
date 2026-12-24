@@ -67,27 +67,29 @@ pub(super) fn retained_major_one(scene:&Scene,at:i64)->Operation{
     build(scene,at,true).pop().unwrap()
 }
 fn build(scene:&Scene,at:i64,retained_only:bool)->Vec<Operation>{
+    // LatestWithinMajor follows the latest 1.x definitions, not the project's creation pin.
     let authored:Value=serde_json::from_slice(&std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lua/content/freelance_projects/data/policy.json")).unwrap()).unwrap();
+    let minor=1;
     assert_eq!(authored["skill_capacities"],json!([3,4,5,7,9,11]));
     let methods=authored["methods"].as_array().unwrap();assert_eq!(methods.len(),22);
     let mut definitions=Vec::new();
     for name in METHODS{
         let rows=methods.iter().filter(|row|row["name"]==name).collect::<Vec<_>>();assert_eq!(rows.len(),1);
-        let published=!matches!(name,"CaptureFWComplex"|"DefendFWComplex"|"Manual");assert_eq!(rows[0]["published"],published);
+        let published=name!="Manual";assert_eq!(rows[0]["published"],published);
         assert_eq!(rows[0]["refusal"].is_null(),published);assert_ne!(rows[0]["producer"].as_str().unwrap().is_empty(),true);
         let metadata=scene.gateway.world.sde().contribution_methods.get(name).unwrap();
         if published{definitions.push((name,attributes(scene,metadata,&authored)));}
     }
-    assert_eq!(definitions.len(),19);
+    assert_eq!(definitions.len(),21);
     let mut result=Vec::new();
     for (id,method,major,known,status)in[("latest","GetAllLatest",None,false,200),("latest-known","GetAllLatest",None,true,304),("within-major","GetAllLatestWithinMajor",Some(1),false,200),("within-known","GetAllLatestWithinMajor",Some(1),true,304),("missing-major","GetAllLatestWithinMajor",Some(99),false,404)]{
         if retained_only&&id!="within-major"{continue;}
         let mut request=named(&format!("{DEFINITION}{method}Request"));if let Some(major)=major{put(&mut request,"major",P::U32(major));}
-        if known{nested(&mut request,"known_version",|version|put(version,"major",P::U32(1)));}else{put(&mut request,"no_known_version",P::Bool(true));}
-        let mut payload=response(&request);let mut kwargs=json!({"known_version":if known{json!({"$version":{"major":1,"minor":0,"patch":0}})}else{Value::Null}});if let Some(major)=major{kwargs["major"]=json!(major);}
+        if known{nested(&mut request,"known_version",|version|{put(version,"major",P::U32(1));put(version,"minor",P::U32(minor));});}else{put(&mut request,"no_known_version",P::Bool(true));}
+        let mut payload=response(&request);let mut kwargs=json!({"known_version":if known{json!({"$version":{"major":1,"minor":minor,"patch":0}})}else{Value::Null}});if let Some(major)=major{kwargs["major"]=json!(major);}
         let native=if major.is_some(){"get_latest_definitions_within_major"}else{"get_latest_definitions"};
         let expected=if status==200{
-            nested(&mut payload,"version",|version|put(version,"major",P::U32(1)));
+            nested(&mut payload,"version",|version|{put(version,"major",P::U32(1));put(version,"minor",P::U32(minor));});
             let values=definitions.iter().map(|(name,attributes)|{let mut definition=crate::gateway::message::child(&payload.descriptor(),"definitions").unwrap();nested(&mut definition,"id",|id|put(id,"name",P::String((*name).into())));put(&mut definition,"attributes",P::Message(attributes.clone()));P::Message(definition)}).collect();put(&mut payload,"definitions",P::List(values));
             let version=payload.get_field_by_name("version").unwrap();json!({"version":projection(version.as_message().unwrap()),"definitions":definitions.iter().map(|(name,attributes)|json!({"name":name,"attributes":projection(attributes)})).collect::<Vec<_>>()})
         }else{json!({"exception":if status==304{"DefinitionsNotModified"}else{"DefinitionsNotFound"}})};

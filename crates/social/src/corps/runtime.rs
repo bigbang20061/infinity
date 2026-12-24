@@ -7,5 +7,6 @@ use std::future::Future;
 
 pub trait GovernanceEffects: Notifications {
     fn corporation_joined(&mut self, source_id: i64, owner: i64, corporation_id: i64, occurred_at: i64);
+    fn corporation_faction(&mut self, corporation: i64, faction: Option<i64>);
     fn invalidate_sources(&mut self, ex: &(impl Executor + ?Sized), characters: &[i64]) -> impl Future<Output = Result<(), CallError>> + Send;
 }

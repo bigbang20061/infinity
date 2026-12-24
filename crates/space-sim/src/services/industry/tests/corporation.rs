@@ -7,6 +7,7 @@ use infinity_service::values::keyval;
 
 mod readiness;
 mod locks;
+mod clone_grade;
 
 // industry.const: the delivered job status exposed to clients.
 const STATUS_DELIVERED: i32 = 101;
@@ -716,6 +717,8 @@ async fn cleanup(db: &Db, f: Fixture) {
     db.execute("DELETE FROM game.blueprints WHERE item_id IN (SELECT item_id FROM game.items WHERE owner_id = ANY($1))", &[&vec![f.actor, f.ceo, f.corp]]).await.unwrap();
     db.execute("DELETE FROM game.offices WHERE office_id=$1", &[&f.office]).await.unwrap();
     db.execute("DELETE FROM game.items WHERE owner_id = ANY($1)", &[&vec![f.actor, f.ceo, f.corp]]).await.unwrap();
+    db.execute("DELETE FROM game.wallet_journal WHERE account_id IN (SELECT account_id FROM game.wallet_accounts WHERE owner_id = ANY($1))", &[&vec![f.actor, f.ceo, f.corp]]).await.unwrap();
+    db.execute("DELETE FROM game.wallet_accounts WHERE owner_id = ANY($1)", &[&vec![f.actor, f.ceo, f.corp]]).await.unwrap();
     db.execute("DELETE FROM game.skills WHERE character_id = ANY($1)", &[&vec![f.actor, f.ceo]]).await.unwrap();
     db.execute("DELETE FROM game.corp_wallets WHERE corporation_id=$1", &[&f.corp]).await.unwrap();
     db.execute("DELETE FROM game.corporations WHERE corporation_id=$1", &[&f.corp]).await.unwrap();

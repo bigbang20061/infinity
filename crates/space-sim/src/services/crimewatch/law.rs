@@ -9,6 +9,8 @@
 //! installs the committed inputs only after that transaction releases its
 //! locks. Neither path polls, caches an owner pair or takes a second global
 //! combat lock.
+//! Cold law resolves effective militia through the shared enrollment authority;
+//! historical loot-root affiliation is stored separately and never rebound.
 
 use std::sync::Arc;
 
@@ -21,6 +23,11 @@ use crate::space::combat::law::{HeldClaim, LawInputs, OwnerKind, SecurityFact};
 use crate::space::World;
 
 use super::{state, Publication};
+
+/// Publish committed organization affiliation without loading a scene or owner.
+pub(crate) fn publish_corporation_faction(world: &World, corporation: i64, faction: Option<i64>) {
+    world.publish_war_faction(corporation, faction, true);
+}
 
 /// The one rare-publication fence. It stores nothing: cold loads hold a read
 /// guard across their law reads and actor registration, and a rare mutation
@@ -434,7 +441,7 @@ async fn prove_inputs(
         OwnerKind::Unowned => OwnerKind::Unowned,
     };
     let wars = wars_of(ex, &owner).await?;
-    Ok(LawInputs { owner, wars })
+    Ok(LawInputs { owner, wars, war_faction_id: prior.war_faction_id })
 }
 
 async fn wars_of(ex: &(impl infinity_storage::Executor + ?Sized), owner: &OwnerKind) -> Result<Vec<crate::space::combat::law::WarInterval>, CallError> {
@@ -485,7 +492,7 @@ pub(crate) async fn wars_by_subjects(ex: &(impl infinity_storage::Executor + ?Si
 pub(crate) async fn cold_inputs(world: &crate::space::World, sde: &infinity_sde::Sde, owner: i64, ship_type: i32) -> Result<LawInputs, CallError> {
     let db = world.db();
     if owner == infinity_core::consts::OWNER_UNOWNED {
-        return Ok(LawInputs { owner: OwnerKind::Unowned, wars: Vec::new() });
+        return Ok(LawInputs { owner: OwnerKind::Unowned, wars: Vec::new(), war_faction_id: None });
     }
     if sde.npc_corporations.get(owner).is_some() {
         return Ok(LawInputs {
@@ -496,6 +503,7 @@ pub(crate) async fn cold_inputs(world: &crate::space::World, sde: &infinity_sde:
                 }),
             },
             wars: Vec::new(),
+            war_faction_id: sde.facwar.faction_for_militia_corporation(owner),
         });
     }
     // Classification only; every fact below is re-read inside the fence.
@@ -537,10 +545,11 @@ pub(crate) async fn cold_inputs(world: &crate::space::World, sde: &infinity_sde:
                     (OwnerKind::Character { character: owner, corporation: corporation_again, alliance, friendly_fire, security: SecurityFact::new(owner) }, subjects)
                 };
                 let wars = wars_by_subjects(tx, &subjects).await?;
-                Ok::<(f64, OwnerKind, Vec<crate::space::combat::law::WarInterval>), CallError>((again, owner_kind, wars))
+                let faction = if deleted_again { None } else { infinity_social::facwar::membership::resolve_in(tx, owner).await?.faction_id };
+                Ok::<_, CallError>((again, owner_kind, wars, faction))
             })
-        }, |value, ()| async move { Ok::<(f64, OwnerKind, Vec<crate::space::combat::law::WarInterval>), CallError>(value) }).await;
-        let (value, mut owner_kind, wars) = read?;
+        }, |value, ()| async move { Ok::<_, CallError>(value) }).await;
+        let (value, mut owner_kind, wars, war_faction_id) = read?;
         let fact = guard.fact();
         let mut retained = Vec::new();
         for (system, _) in world.running_handles() {
@@ -558,7 +567,7 @@ pub(crate) async fn cold_inputs(world: &crate::space::World, sde: &infinity_sde:
         }
         if !guard.publish(value) { return Err(unavailable()); }
         if let OwnerKind::Character { security, .. } = &mut owner_kind { *security = fact; }
-        return Ok(LawInputs { owner: owner_kind, wars });
+        return Ok(LawInputs { owner: owner_kind, wars, war_faction_id });
     }
     if !infinity_service::corporation::is_player_corp(owner) { return Err(unavailable()); }
     db.transaction(|tx, _: &mut ()| {
@@ -577,9 +586,10 @@ pub(crate) async fn cold_inputs(world: &crate::space::World, sde: &infinity_sde:
                 .filter(|row| !row.deleted).ok_or_else(unavailable)?;
             if row.alliance_id != before.alliance_id || row.friendly_fire != before.friendly_fire { return Err(unavailable()); }
             let (_, friendly_fire) = proved_corp(tx, owner).await?;
+            let war_faction_id = infinity_social::facwar::organizations::effective_faction_in(tx, owner).await?;
             let owner = OwnerKind::PlayerCorporation { corporation: owner, alliance: row.alliance_id, friendly_fire };
             let wars = wars_by_subjects(tx, &owner_subjects(&owner)).await?;
-            Ok::<LawInputs, CallError>(LawInputs { owner, wars })
+            Ok::<LawInputs, CallError>(LawInputs { owner, wars, war_faction_id })
         })
     }, |value, ()| async move { Ok::<LawInputs, CallError>(value) }).await
 }

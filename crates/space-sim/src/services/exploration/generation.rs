@@ -203,6 +203,7 @@ pub(super) fn load_lock() -> &'static tokio::sync::Mutex<()> {
 pub(crate) async fn ensure_loaded(db: &Db, world: &Arc<World>, system: i64) -> Result<(), CallError> {
     // A process-level loaded flag never stands in for a live actor's cold scene.
     world.system(system).await.map_err(CallError::Internal)?;
+    super::facwar::ensure_loaded(db, world, system).await?;
     if state().loaded.contains(&system) {
         return Ok(());
     }

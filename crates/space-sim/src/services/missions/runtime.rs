@@ -1,5 +1,6 @@
 //! Real inventory and progress capabilities for mission transactions.
-//! Issuer snapshots and final arc completions join the existing transactional outbox.
+//! Accepted-instance issuer and delivery-hull snapshots join the transactional outbox;
+//! canonical completion identity uses acceptance time, never the reusable template alone.
 //! Delegates custody, locking and deposits to the existing server inventory owner.
 use infinity_social::missions::{inventory::{MissionInventory, Preparation}, mechanics::MissionEvents};
 use infinity_storage::{Executor, dao::items::parent_locks::{LockRequest, LockedItems}};
@@ -37,7 +38,13 @@ impl<E: Send> MissionEvents for Outbox<E> {
         self.event(GameEvent::MissionAccepted { char_id, agent_id, mission_id });
     }
     fn mission_completed(&mut self, char_id: i64, agent_id: i64, mission_id: i32, details: infinity_service::facts::MissionCompletionDetails) {
-        self.event(GameEvent::MissionCompleted { char_id, agent_id, mission_id, details: Some(details) });
+        let event = GameEvent::MissionCompleted { char_id, agent_id, mission_id, details: Some(details) };
+        if let Some(accepted_at) = details.accepted_at {
+            self.event_from(crate::db::outbox::SourceKey::canonical("MissionCompleted",
+                format_args!("{char_id}:{agent_id}:{mission_id}:{accepted_at}"), 0), event);
+        } else {
+            self.event(event);
+        }
     }
     fn epic_arc_completed(&mut self, char_id: i64, arc_id: i64, faction_id: Option<i64>, occurred_at: i64) {
         self.event(GameEvent::EpicArcCompleted { char_id, arc_id, faction_id, occurred_at });

@@ -42,7 +42,7 @@ async fn behavior_shield_repair_uses_real_sde_rate() {
     world.with(system, move |s| s.install_condition(NPC_ID, Condition {
         now: before, stats: ship_stats, shield_at: filetime_now() + 60 * FILETIME_SECOND,
     }, fit)).await.unwrap();
-    spawn_npc(db.clone(), world.clone(), system, NPC_ID, NPC_TYPE, None).await.unwrap();
+    spawn_npc(db.clone(), world.clone(), system, NPC_ID, NPC_TYPE, None, None).await.unwrap();
     let test_world = world.clone();
     let result = tokio::spawn(async move {
         // Poll through the actor every 100 ms; 4 s covers the staggered first
@@ -120,4 +120,83 @@ fn behavior_cycle_amount_table() {
     assert_eq!(behavior_cycle_amount(Some(600.0), Some(10_000.0), 15_000.0), Some(900.0));
     // Overflow stays unadmitted so the caller can keep its original amount.
     assert_eq!(behavior_cycle_amount(Some(f64::MAX), Some(1.0), f64::MAX), None);
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated INFINITY_TEST_DATABASE_URL with SDE; run serially"]
+async fn npc_birth_origin_survives_natural_damage_and_remote_repair_checkpoint() {
+    use crate::services::combat::tests::remote_repair_db as fixture;
+    use crate::services::combat::damage::DamageSource;
+    use crate::lua::events::GameEvent;
+    use crate::space::combat::RepairSource;
+    use infinity_service::facts::FactOrigin;
+    use infinity_core::consts::{CATEGORY_ENTITY, CATEGORY_MODULE, CATEGORY_SHIP,
+        dogma::{ATTR_SHIELD_CAPACITY, ATTR_ARMOR_HP, ATTR_STRUCTURE_HP, EFFECT_REMOTE_SHIELD_BOOSTER}};
+    let (db, sde) = real_sde().await;
+    let ship_type = sde.types.iter().find(|kind| kind.published == Some(true) && kind.category_id == Some(CATEGORY_SHIP)
+        && [ATTR_SHIELD_CAPACITY, ATTR_ARMOR_HP, ATTR_STRUCTURE_HP].iter().all(|attribute| kind.attribute(*attribute).is_some_and(|value| value > 100.0))).unwrap().type_id;
+    let npc_type = sde.types.iter().find(|kind| kind.published == Some(true) && kind.category_id == Some(CATEGORY_ENTITY)
+        && [ATTR_SHIELD_CAPACITY, ATTR_ARMOR_HP, ATTR_STRUCTURE_HP].iter().all(|attribute| kind.attribute(*attribute).is_some_and(|value| value > 100.0))).unwrap().type_id;
+    let module_type = sde.types.iter().find(|kind| kind.published == Some(true) && kind.category_id == Some(CATEGORY_MODULE)
+        && kind.effects().iter().any(|effect| effect.effect_id == EFFECT_REMOTE_SHIELD_BOOSTER)).unwrap().type_id;
+    let f = fixture::create(&db, ship_type, module_type, 1).await.unwrap();
+    let world = World::new(db.clone(), sde.clone(), 1);
+    let (notify, _received) = tokio::sync::mpsc::unbounded_channel();
+    world.register_pilot(f.source, notify);
+    world.add_ship(1, fixture::ball(f.ship, ship_type, f.source)).await.unwrap();
+    let fit = Fit::load_in_space(&db, &world, 1, f.source, f.ship).await.unwrap();
+    fixture::install_half(&world, 1, f.ship, fit).await;
+    crate::services::tests::fixture::bind_cold(&world, 1, ship_type, &[(f.source, f.ship)]).await;
+    let data = sde.types.get(npc_type).unwrap();
+    for expected in [FactOrigin::Natural, FactOrigin::Gm, FactOrigin::Unknown] {
+        let target = match expected {
+            FactOrigin::Natural => spawn(&db, &world, 1, data, 1, [0.0; 3], infinity_core::time::now_ms(), None).await.unwrap(),
+            FactOrigin::Gm => spawn_gm(&db, &world, 1, data, 1, [0.0; 3], infinity_core::time::now_ms()).await.unwrap(),
+            FactOrigin::Unknown => {
+                let id = crate::services::missions::NEXT_NPC_ID.fetch_add(1, Ordering::Relaxed);
+                restore(&db, &world, 1, data, 1, id, [0.0; 3], [1.0; 3], None).await.unwrap()
+            }
+            FactOrigin::Qa => unreachable!(),
+        };
+        let checkpoint = world.with(1, move |s| {
+            assert_eq!(s.combat_fact_origin(target), expected);
+            let generation = crate::space::targeting::next_generation();
+            let source = s.prepare_combat_source(f.ship, Some(f.module), Some(i64::from(EFFECT_REMOTE_SHIELD_BOOSTER)),
+                Some(module_type), FactOrigin::Natural, generation, 1, 1, |_| true).unwrap();
+            let damage = DamageSource { attacker_id: Some(f.source), facts: Some(source), ..Default::default() };
+            assert!(s.apply_flat_damage(target, 10.0, damage).unwrap().is_some());
+            let source = s.prepare_combat_source(f.ship, Some(f.module), Some(i64::from(EFFECT_REMOTE_SHIELD_BOOSTER)),
+                Some(module_type), FactOrigin::Natural, generation, 2, 1, |_| true).unwrap();
+            assert!(matches!(s.repair_condition(target, 0, 1.0, RepairSource::Remote(source)).unwrap(),
+                crate::space::combat::RepairOutcome::Accepted { changed: true }));
+            s.retire_combat_source(generation).unwrap();
+            crate::space::snapshot::capture_fact_checkpoint(s).unwrap().unwrap()
+        }).await.unwrap();
+        let actions: Vec<_> = checkpoint.events().filter(|captured| matches!(captured.event, GameEvent::CombatActionsApplied { .. })).collect();
+        assert_eq!(actions.len(), 2, "damage and actual positive remote repair");
+        let mut natural_actions = 0;
+        for captured in &actions {
+            let GameEvent::CombatActionsApplied { source, target: victim, context, actions, .. } = &captured.event else { unreachable!() };
+            assert_eq!((source.item_id, victim.item_id, context.origin), (f.ship, target, expected));
+            assert_eq!(actions.len(), 1);
+            if context.origin == FactOrigin::Natural { natural_actions += 1; }
+        }
+        assert_eq!(natural_actions, if expected == FactOrigin::Natural { 2 } else { 0 });
+        world.flush_positions().await.unwrap();
+        for captured in actions {
+            let key = crate::db::outbox::SourceKey::canonical(captured.event.kind(), captured.identity, captured.ordinal);
+            let stored = crate::dao::progress::source(&db, "business", key.as_str()).await.unwrap().expect("durable birth-qualified action");
+            assert_eq!(stored.event, captured.event);
+        }
+        world.remove_ball(1, target).await;
+        crate::services::combat::forget_ship(target);
+    }
+    world.remove_ball(1, f.ship).await;
+    world.unregister_pilot_generation(f.source, None);
+    world.flush_positions().await.unwrap();
+    crate::services::combat::forget_ship(f.ship);
+    db.transaction(|tx, _: &mut ()| Box::pin(async move {
+        crate::services::tests::fixture::cleanup_progress(tx, &[f.account, f.source, f.target], &[f.source, f.target]).await
+    }), |(), ()| async { Ok(()) }).await.unwrap();
+    fixture::cleanup(&db, f).await.unwrap();
 }

@@ -2,15 +2,16 @@
 //! Mirrors achievement contribution-method parameters, not client telemetry. Inputs
 //! are the durable event envelope and immutable Sde; no session or database reads
 //! occur here. Method bindings and hierarchy selectors belong to compiled policy.
-//! Missing gameplay (warfare, discovery, campaigns and shipcasters) has no
-//! substitute facts. This server credits all tied maximum effective-damage players;
-//! capsule damage/kills remain eligible, while ship-loss credit excludes capsules.
+//! Natural warfare capture and highest-damage kill facts use canonical business
+//! identities; discovery, campaigns and shipcasters have no substitute facts.
+//! All tied maximum effective-damage players count, including capsule kills.
+//! Ship-loss credit excludes capsules.
 
-use std::{cmp::Ordering, collections::{BTreeMap, BTreeSet}};
-use infinity_core::{binary_amount::{BinaryAmount, ExactBinarySum}, consts::{CATEGORY_ASTEROID, CATEGORY_SHIP, GROUP_CAPSULE}, isk::IskAmount};
+use std::collections::BTreeSet;
+use infinity_core::{binary_amount::BinaryAmount, consts::{CATEGORY_ASTEROID, CATEGORY_SHIP, GROUP_CAPSULE}, isk::IskAmount};
 use infinity_sde::{Sde, achievement_policy::{Fact, FactParameter, FactValue}};
 use infinity_service::facts::{FactContext, FactOrigin, SiteKind};
-use crate::{lua::events::{GameEvent, combat::{CombatEntity, ConflictKind, KillParticipant}}, progress::EventEnvelope};
+use crate::{lua::events::{GameEvent, combat::{CombatEntity, ConflictKind, most_damage}}, progress::EventEnvelope};
 use super::Error;
 
 /// The actual journal variants needed by all currently available method bindings.
@@ -21,6 +22,7 @@ pub(super) const KINDS: &[&str] = &[
     "MarketOrderFilled", "WreckSalvaged", "ItemsReprocessed", "DuelAccepted",
     "ExplorationSiteEntered",
     "AbyssalRunCompleted",
+    "FactionWarfareComplexCaptured", "FactionWarfareMostDamageKill",
 ];
 
 #[derive(Clone, Debug)]
@@ -67,17 +69,21 @@ fn units(character: i64, at: i64, kind: &str, parameters: Vec<FactParameter>, me
 }
 fn natural(context: &FactContext) -> bool { context.origin == FactOrigin::Natural }
 
-/// Aggregate accepted positive effective damage by controlling character before
-/// choosing winners. Different ships/drones for one character are not competitors.
-fn most_damage(participants: &[KillParticipant], victim: i64) -> Result<Vec<i64>, Error> {
-    let mut totals = BTreeMap::<i64, ExactBinarySum>::new();
-    for participant in participants {
-        if participant.character_id == victim || participant.entity.character_id != Some(participant.character_id)
-            || participant.damage.coefficient == "0" { continue; }
-        totals.entry(participant.character_id).or_default().add_amount(&participant.damage)?;
+fn warfare(envelope: &EventEnvelope) -> Result<(), Error> {
+    use crate::lua::events::facwar;
+    facwar::validate(&envelope.event)?;
+    let (at, context) = facwar::metadata(&envelope.event).ok_or(Error::BadRequest)?;
+    let stored: FactContext = serde_json::from_str(&envelope.context).map_err(anyhow::Error::from)?;
+    if envelope.schema_version != crate::progress::codec::SCHEMA_VERSION
+        || envelope.kind != envelope.event.kind()
+        || envelope.source_namespace != "business"
+        || facwar::source_key(&envelope.event).as_deref() != Some(envelope.source_key.as_str())
+        || envelope.ordinal != 0 || envelope.origin != "natural"
+        || envelope.subject_character_id != facwar::subject(&envelope.event)
+        || envelope.occurred_at != at || stored != *context {
+        return Err(Error::BadRequest);
     }
-    let Some(maximum) = totals.values().max_by(|a, b| a.cmp_amount(b)) else { return Ok(Vec::new()); };
-    Ok(totals.iter().filter(|(_, amount)| amount.cmp_amount(maximum) == Ordering::Equal).map(|(&id, _)| id).collect())
+    Ok(())
 }
 
 pub(super) fn normalize(envelope: &EventEnvelope, sde: &Sde) -> Result<Vec<SourceFact>, Error> {
@@ -86,6 +92,20 @@ pub(super) fn normalize(envelope: &EventEnvelope, sde: &Sde) -> Result<Vec<Sourc
     // cannot become natural achievement contributions merely by being journalled.
     if envelope.origin == "gm" || envelope.origin == "qa" { return Ok(facts); }
     match &envelope.event {
+        GameEvent::FactionWarfareComplexCaptured { char_id, archetype, system_id, faction, occurred_at, context, .. } => {
+            warfare(envelope)?;
+            if context.faction_id != Some(*faction) { return Err(Error::BadRequest); }
+            let mut parameters = location(Some(*system_id));
+            parameters.push(parameter("fw_complex_type", vec![value("archetype", archetype)]));
+            facts.push(units(*char_id, *occurred_at, "FactionWarfareComplexCaptured", parameters, None));
+        }
+        GameEvent::FactionWarfareMostDamageKill { char_id, attacker, occurred_at, context, .. } => {
+            warfare(envelope)?;
+            if context.corporation_id != attacker.corporation_id || context.alliance_id != attacker.alliance_id
+                || context.faction_id != attacker.faction_id || context.ship_id != Some(attacker.item_id)
+                || context.ship_type_id != Some(attacker.type_id) { return Err(Error::BadRequest); }
+            facts.push(units(*char_id, *occurred_at, "FactionWarfareMostDamageKill", Vec::new(), None));
+        }
         GameEvent::OreMined { char_id, ore_type, context, slices }
         | GameEvent::GasHarvested { char_id, gas_type: ore_type, context, slices } if natural(context) => {
             for slice in slices {
@@ -124,7 +144,7 @@ pub(super) fn normalize(envelope: &EventEnvelope, sde: &Sde) -> Result<Vec<Sourc
                 let mut parameters = location(context.system_id);
                 target(&mut parameters, "destroyed_ship", "destroyed_identity", victim);
                 security(&mut parameters, context.system_id);
-                for character in most_damage(participants, *char_id)? {
+                for character in most_damage::players(participants, *char_id)? {
                     facts.push(units(character, *occurred_at, "CapsuleerMostDamageKill", parameters.clone(), None));
                 }
                 if matches!(conflict, ConflictKind::PlayerVersusPlayer | ConflictKind::Npc)

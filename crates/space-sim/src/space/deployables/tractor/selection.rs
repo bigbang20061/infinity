@@ -27,7 +27,7 @@ impl System {
         if group != GROUP_WRECK && !CARGO_CONTAINER_GROUPS.contains(&group) { return false; }
         let Some(record) = self.actor_combat.get(&source) else { return false };
         let LawSlot::Current { inputs, .. } = &record.law else { return false };
-        let OwnerKind::Character { character, corporation, alliance, friendly_fire, .. } = &inputs.owner else { return false };
+        let OwnerKind::Character { character, corporation, .. } = &inputs.owner else { return false };
         if *character != a.owner_id { return false; }
         let caller = loot::LootCaller {
             character: *character,
@@ -40,9 +40,7 @@ impl System {
         });
         if loot::has_rights(&caller, b.owner_id, rights.as_ref(), false) { return true; }
         let now = infinity_core::time::filetime_now();
-        let orgs = loot::LootOrgs { owner_corporation: b.corp_id, friendly_fire_legal: friendly_fire.effective(now),
-            at_war: inputs.wars.iter().any(|war| war.starts_at < now && war.finishes_at.is_none_or(|end| end > now)
-                && loot::war_crosses(war.declared_by, war.against, *corporation, *alliance, b.corp_id, (b.alliance_id > 0).then_some(b.alliance_id))) };
+        let Some(orgs) = loot::from_law(inputs, b, now) else { return false };
         let security = sde.map.system(self.id).and_then(|system| system.security).unwrap_or(0.0);
         loot::has_rights(&caller, b.owner_id, rights.as_ref(), loot::freely_attackable(b.owner_id, &caller, &orgs, security, loot::resident_security(b.owner_id), now))
     }

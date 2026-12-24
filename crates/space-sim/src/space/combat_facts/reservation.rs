@@ -11,18 +11,27 @@ pub(crate) struct ReservedTarget<T = ()> {
     pub target: CombatEntity,
     pub amounts: [f64; 3],
     pub payload: T,
+    origin: Option<infinity_service::facts::FactOrigin>,
     slots: [usize; 3],
     applied: bool,
     action: Option<usize>,
 }
 impl<T> ReservedTarget<T> {
     pub fn new(target: CombatEntity, amounts: [f64; 3], payload: T) -> Self {
-        Self { target, amounts, payload, slots: [NONE; 3], applied: false, action: None }
+        Self { target, amounts, payload, origin: None, slots: [NONE; 3], applied: false, action: None }
+    }
+    pub(crate) fn with_origin(mut self, origin: infinity_service::facts::FactOrigin) -> Self {
+        self.origin = Some(origin);
+        self
+    }
+    fn source(&self, mut source: CombatSource) -> CombatSource {
+        if let Some(origin) = self.origin { source.context.origin = source.context.origin.combine(origin); }
+        source
     }
 }
 enum Targets<'a, T> { Single(ReservedTarget<T>), Union(&'a mut [ReservedTarget<T>]) }
 pub(crate) struct Reservation<'a, T = ()> {
-    source: CombatSource, at: i64, kind: Kind, targets: Targets<'a, T>,
+    source: CombatSource, at: i64, kind: Kind, targets: Targets<'a, T>, replay_owned: bool,
 }
 impl<T> Reservation<'_, T> {
     pub fn payload_mut(&mut self, index: usize) -> Option<&mut T> {
@@ -38,19 +47,33 @@ impl<T> Reservation<'_, T> {
 impl CombatFacts {
     pub fn reserve_damage(&mut self, source: CombatSource, target: &CombatEntity, at: i64) -> Result<Reservation<'static>, Refusal> {
         let mut entry = ReservedTarget::new(*target, [0.0; 3], ());
-        self.reserve_targets(source, std::slice::from_mut(&mut entry), at, Kind::Damage, &LAYERS, false)?;
-        Ok(Reservation { source, at, kind: Kind::Damage, targets: Targets::Single(entry) })
+        self.reserve_targets(source, std::slice::from_mut(&mut entry), at, Kind::Damage, &LAYERS, false, true)?;
+        Ok(Reservation { source, at, kind: Kind::Damage, targets: Targets::Single(entry), replay_owned: true })
     }
     pub fn reserve_damage_union<'a, T>(&mut self, source: CombatSource, targets: &'a mut [ReservedTarget<T>], at: i64) -> Result<Reservation<'a, T>, Refusal> {
-        self.reserve_targets(source, targets, at, Kind::Damage, &LAYERS, true)?;
-        Ok(Reservation { source, at, kind: Kind::Damage, targets: Targets::Union(targets) })
+        self.reserve_targets(source, targets, at, Kind::Damage, &LAYERS, true, true)?;
+        Ok(Reservation { source, at, kind: Kind::Damage, targets: Targets::Union(targets), replay_owned: true })
     }
     pub fn reserve_remote_repair(&mut self, source: CombatSource, target: &CombatEntity, layer: HpLayer, at: i64) -> Result<Reservation<'static>, Refusal> {
         let mut entry = ReservedTarget::new(*target, [0.0; 3], ());
-        self.reserve_targets(source, std::slice::from_mut(&mut entry), at, Kind::RemoteRepair, std::slice::from_ref(&layer), false)?;
-        Ok(Reservation { source, at, kind: Kind::RemoteRepair, targets: Targets::Single(entry) })
+        self.reserve_targets(source, std::slice::from_mut(&mut entry), at, Kind::RemoteRepair, std::slice::from_ref(&layer), false, true)?;
+        Ok(Reservation { source, at, kind: Kind::RemoteRepair, targets: Targets::Single(entry), replay_owned: true })
     }
-    fn reserve_targets<T>(&mut self, source: CombatSource, targets: &mut [ReservedTarget<T>], at: i64, kind: Kind, layers: &[HpLayer], preflight: bool) -> Result<(), Refusal> {
+    pub(super) fn reserve_effect(&mut self, source: CombatSource, target: &CombatEntity,
+        kind: crate::lua::events::combat::CombatActionKind, at: i64, replay_owned: bool) -> Result<Reservation<'static>, Refusal> {
+        if matches!(kind, crate::lua::events::combat::CombatActionKind::Damage | crate::lua::events::combat::CombatActionKind::RemoteRepair) { return Err(Refusal::Invalid); }
+        let kind = Kind::Effect(kind);
+        let mut entry = ReservedTarget::new(*target, [0.0; 3], ());
+        self.reserve_targets(source, std::slice::from_mut(&mut entry), at, kind, &[], false, replay_owned)?;
+        Ok(Reservation { source, at, kind, targets: Targets::Single(entry), replay_owned })
+    }
+
+    pub(super) fn commit_effect(&mut self, reservation: &mut Reservation<'_>, amount: f64) -> Result<(), Refusal> {
+        if !matches!(reservation.kind, Kind::Effect(_)) { return Err(Refusal::Invalid); }
+        let target = reservation.targets()[0].target;
+        self.commit(reservation, &target, [amount, 0.0, 0.0], false).map(|_| ())
+    }
+    fn reserve_targets<T>(&mut self, source: CombatSource, targets: &mut [ReservedTarget<T>], at: i64, kind: Kind, layers: &[HpLayer], preflight: bool, replay_owned: bool) -> Result<(), Refusal> {
         if targets.is_empty() { return Err(Refusal::Invalid); }
         if self.arrival_scope_held(source.actual_actor_character)
             || targets.iter().any(|target| self.arrival_scope_held(target.target.character_id)) { return Err(Refusal::Busy); }
@@ -64,10 +87,10 @@ impl CombatFacts {
             }
             self.next_slice = next_slice;
         }
-        let source_key = SourceKey::from(source);
         let mut missing = 0usize;
         let mut previous = None;
         for target in targets.iter() {
+            let source_key = SourceKey::from(target.source(source));
             let identity = (target.target.item_id, target.target.incarnation);
             if previous.is_some_and(|prior| prior >= identity) { return Err(Refusal::Invalid); }
             previous = Some(identity);
@@ -93,8 +116,10 @@ impl CombatFacts {
         if self.live_key_count.checked_add(required).is_none_or(|n| n > self.key_capacity) { return Err(Refusal::Full); }
         let generation = generation(source.activation);
         if !self.replay.matches_subject(source.activation, source.actual_actor_character) { return Err(Refusal::Invalid); }
-        self.replay.claim(source.activation, generation, source.sequence)?;
+        if replay_owned { self.replay.claim(source.activation, generation, source.sequence)?; }
         for target in targets {
+            let source = target.source(source);
+            let source_key = SourceKey::from(source);
             target.slots = [NONE; 3]; target.applied = false;
             let boundary = self.boundaries.current(source.actual_actor_character, target.target.character_id);
             for &layer in layers {
@@ -138,7 +163,7 @@ impl CombatFacts {
         }
         let mut sums: [ExactBinarySum; 3] = std::array::from_fn(|_| ExactBinarySum::default());
         for layer in 0..3 {
-            if indices[layer] == NONE { if amounts[layer] > 0.0 { return Err(Refusal::Invalid); } continue; }
+            if indices[layer] == NONE { if amounts[layer] > 0.0 && !matches!(reservation.kind, Kind::Effect(_)) { return Err(Refusal::Invalid); } continue; }
             let slot = self.slots[indices[layer]].as_ref().ok_or(Refusal::Invalid)?;
             if slot.last > reservation.at { return Err(Refusal::Invalid); }
             if !lethal { sums[layer] = slot.sum.clone(); }
@@ -159,9 +184,10 @@ impl CombatFacts {
         }
         reservation.targets_mut().iter_mut().find(|entry| entry.target == *target).expect("selected target").applied = true;
         if lethal && any {
-            let source = reservation.source;
+            let mut source = reservation.source;
             let index = indices.into_iter().find(|&index| index != NONE).ok_or(Refusal::Invalid)?;
             let key = self.slots[index].as_ref().ok_or(Refusal::Invalid)?.key;
+            source.context = key.source.context;
             return Ok(Some(PendingDamage { settlement: SettlementId { source_instance: source.activation, generation: generation(source.activation), sequence: source.sequence, target_id: target.item_id, target_incarnation: target.incarnation }, source, target: *target, occurred_at: reservation.at, amounts: sums, slice: key.slice, qualification_epoch: key.epoch, boundary_at: key.boundary_at }));
         }
         Ok(None)
@@ -183,7 +209,9 @@ impl CombatFacts {
                 } else { self.release_action(index); }
             }
         }
-        self.scope_cleanup_needed |= self.replay.finish(reservation.source.activation, generation(reservation.source.activation), reservation.source.sequence, true);
+        if reservation.replay_owned {
+            self.scope_cleanup_needed |= self.replay.finish(reservation.source.activation, generation(reservation.source.activation), reservation.source.sequence, true);
+        }
     }
 }
 fn layer_index(layer: HpLayer) -> usize { match layer { HpLayer::Shield => 0, HpLayer::Armor => 1, HpLayer::Hull => 2 } }

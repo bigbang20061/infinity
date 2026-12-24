@@ -2,6 +2,8 @@
 //! The exploration consumer supplies immutable room and wave definitions; this
 //! module owns only game.dungeon_instances, dungeon_instance_waves and members.
 //! It neither runs combat nor publishes a scene. UUIDs use their canonical text.
+//! Nullable birth provenance is stored on the instance, not copied per NPC;
+//! historical NULL remains unknown at the runtime decoding boundary.
 use crate::{Error, Executor};
 use tokio_postgres::Row;
 
@@ -18,20 +20,21 @@ pub struct Instance {
     pub terminal: Option<String>,
     pub generation: i64,
     pub active_rooms: Vec<i64>,
+    pub fact_origin: Option<String>,
 }
 impl Instance {
     fn from_row(row: &Row) -> Self {
         Self { activity_id: row.get("activity_id"), site_id: row.get("site_id"), owner_id: row.get("owner_id"),
             system_id: row.get("system_id"), template_id: row.get("template_id"), content_version: row.get("content_version"),
             expires_at: row.get("expires_at"), entered_at: row.get("entered_at"), terminal: row.get("terminal"),
-            generation: row.get("generation"), active_rooms: row.get("active_rooms") }
+            generation: row.get("generation"), active_rooms: row.get("active_rooms"), fact_origin: row.get("fact_origin") }
     }
 }
-const COLUMNS: &str = "activity_id,site_id,owner_id,system_id,template_id,content_version,expires_at,entered_at,terminal,generation,active_rooms";
+const COLUMNS: &str = "activity_id,site_id,owner_id,system_id,template_id,content_version,expires_at,entered_at,terminal,generation,active_rooms,fact_origin";
 
 pub async fn insert(ex: &(impl Executor + ?Sized), instance: &Instance) -> Result<(), Error> {
-    ex.execute("INSERT INTO game.dungeon_instances (activity_id,site_id,owner_id,system_id,template_id,content_version,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)",
-        &[&instance.activity_id,&instance.site_id,&instance.owner_id,&instance.system_id,&instance.template_id,&instance.content_version,&instance.expires_at]).await?;
+    ex.execute("INSERT INTO game.dungeon_instances (activity_id,site_id,owner_id,system_id,template_id,content_version,expires_at,fact_origin) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+        &[&instance.activity_id,&instance.site_id,&instance.owner_id,&instance.system_id,&instance.template_id,&instance.content_version,&instance.expires_at,&instance.fact_origin]).await?;
     Ok(())
 }
 pub async fn get(ex: &(impl Executor + ?Sized), activity: &str) -> Result<Option<Instance>, Error> {

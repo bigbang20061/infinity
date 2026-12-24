@@ -145,6 +145,7 @@ impl CapturedFacts {
                     module_id: source.module_id, weapon_type_id: source.weapon_type_id, effect_id: source.effect_id, layer: key.layer, slices },
                 Kind::RemoteRepair => GameEvent::RemoteRepairApplied { char_id: source.actor, context: source.context, source: source.entity, target: key.target,
                     module_id: source.module_id, effect_id: source.effect_id, layer: key.layer, slices },
+                Kind::Effect(_) => unreachable!("effect results use action slots, not HP aggregates"),
             };
             CapturedEvent { identity, ordinal, event }
         }));

@@ -122,7 +122,7 @@ async fn module_ecm_final_admission_precedes_crimewatch() -> Result<()> {
             }).expect("resident attacker fit").expect("cycle inputs");
             cycle
         }).await.ok_or_else(|| anyhow!("actor stopped"))?;
-        crate::services::tests::fixture::bind_cold(&f.world, f.system, ship_type, &[(attacker, attacker_ship), (victim, victim_ship), (guardian, guardian_ship)]).await;
+        crate::services::tests::fixture::bind_cold(&f.world, f.system, ship_type, &[(attacker, attacker_ship), (victim, victim_ship)]).await;
         crimewatch::control::set_safety(&f.db, &f.world, attacker, crimewatch::control::SafetyLevel::None).await.map_err(|_| anyhow!("safety"))?;
         ensure!(!crimewatch::retaliation_allowed(victim, attacker, infinity_core::time::filetime_now()), "fixture starts with engagement");
         {
@@ -189,6 +189,9 @@ async fn module_ecm_final_admission_precedes_crimewatch() -> Result<()> {
         ensure!(stored.source_key == key && stored.event == event, "committed row changed the retained receipt");
         ensure!(f.db.query_one("SELECT count(*)::bigint AS n FROM game.progress_events WHERE kind = 'CrimeAccepted' AND subject_character_id = $1", &[&attacker]).await?.get::<_, i64>("n") == 1, "canonical count");
         ensure!(!combat::jamming::is_jammed(victim_ship, infinity_core::time::now_ms()), "zero-strength attempt jammed victim");
+        let missed = f.world.with(f.system, |s| crate::space::snapshot::capture_fact_checkpoint(s).unwrap()).await.unwrap();
+        ensure!(missed.as_ref().is_none_or(|frame| !frame.events().any(|captured| matches!(captured.event,
+            crate::lua::events::GameEvent::CombatActionsApplied { action_kind: crate::lua::events::combat::CombatActionKind::TargetedJam, .. }))), "failed ECM roll progressed");
         ensure!(crimewatch::retaliation_allowed(victim, attacker, infinity_core::time::filetime_now()), "admitted attempt did not create engagement");
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
@@ -218,6 +221,18 @@ async fn module_ecm_final_admission_precedes_crimewatch() -> Result<()> {
         let current_defense = start(&cx, &mut cycle).await.map_err(|_| anyhow!("current-defense admission"))?;
         ensure!(matches!(current_defense, CycleOutcome::Continue), "current-defense start not admitted: {current_defense:?}");
         ensure!(combat::jamming::is_jammed(victim_ship, infinity_core::time::now_ms()), "current defense was not consumed");
+        let checkpoint = f.world.with(f.system, |s| crate::space::snapshot::capture_fact_checkpoint(s).unwrap().unwrap()).await.unwrap();
+        let jam: Vec<_> = checkpoint.events().filter(|captured| matches!(&captured.event,
+            crate::lua::events::GameEvent::CombatActionsApplied { action_kind: crate::lua::events::combat::CombatActionKind::TargetedJam, .. })).collect();
+        ensure!(jam.len() == 1, "successful targeted ECM action missing");
+        let captured = &jam[0];
+        let crate::lua::events::GameEvent::CombatActionsApplied { source, target, actions, .. } = &captured.event else { unreachable!() };
+        ensure!((source.item_id, target.item_id) == (attacker_ship, victim_ship) && actions.len() == 1, "ECM action identity/count");
+        ensure!(actions[0].amounts[0] == infinity_core::binary_amount::BinaryAmount::from_f64(1.0).unwrap(), "ECM successful count");
+        let key = crate::db::outbox::SourceKey::canonical(captured.event.kind(), captured.identity, captured.ordinal);
+        f.world.flush_positions().await.unwrap();
+        let stored = crate::dao::progress::source(&f.db, "business", key.as_str()).await?.ok_or_else(|| anyhow!("durable ECM action"))?;
+        ensure!(stored.event == captured.event, "checkpoint changed ECM action");
         f.world.with(f.system, move |s| combat::jamming::clear(s, victim_ship)).await.unwrap();
         cycle = crate::services::effects::tests::fixture::capture_cycle(cycle).await;
         let (capacity, tau) = cycle.inputs.frame.as_ref().unwrap().capacitor;

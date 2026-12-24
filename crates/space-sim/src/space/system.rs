@@ -47,6 +47,7 @@ use super::*;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::future::Future;
 pub(crate) mod position;
+mod force_fields;
 #[path = "effects.rs"] mod effects;
 #[path = "interdiction.rs"] mod interdiction;
 #[path = "boarding.rs"] pub(crate) mod boarding;
@@ -71,7 +72,7 @@ mod interdiction_routes;
 mod warp_legacy;
 pub(crate) mod observers;
 pub(crate) mod presentation;
-mod interest;
+pub(in crate::space) mod interest;
 pub(crate) mod npc_wrecks;
 mod membership;
 mod dungeon_regions;
@@ -114,11 +115,16 @@ pub struct System {
     pub(crate) police: crate::services::crimewatch::police::State,
     pub(super) sovereignty: sovereignty::State,
     pub(super) skyhooks: super::skyhooks::State,
+    pub(super) customs: super::customs::Scene,
+    pub(super) starbases: super::starbases::Scene,
+    pub(super) structures: super::structures::Scene,
+    pub(in crate::space) ess: super::ess::State,
     pub(super) mercenary_dens: super::mercenary_dens::State,
+    pub(crate) facwar_state: super::facwar::State,
     pub(super) upgrade_effects: super::upgrade_effects::State,
     pub(super) structure_access: HashMap<i64, u64>,
     dungeon_regions: dungeon_regions::Regions,
-    balls: HashMap<i64, Ball>,
+    pub(super) balls: HashMap<i64, Ball>,
     /// Serials issued to live balls for incarnation-fenced scene tokens.
     ball_tokens: HashMap<i64, u64>,
     ball_token_serial: u64,
@@ -138,7 +144,7 @@ pub struct System {
     target_states: HashMap<i64, TargetState>,
     free_ids: Vec<i64>,
     collision_scratch: Vec<collision::Snapshot>,
-    exited_ids: Vec<i64>,
+    pub(super) exited_ids: Vec<i64>,
     warp_corrections: Vec<i64>,
     /// Reused scratch for the per-tick completed player-lock sweep; never authoritative state.
     pub(crate) player_lock_candidates: Vec<(i64, i64, i64)>,
@@ -237,12 +243,16 @@ pub struct System {
     /// Live Tactical Capsuleer Recloner facilities, ordered death-capture scratch.
     pub(super) recloners: super::recloner::Recloners,
     pub(super) self_destructs: HashMap<i64, super::self_destruct::Countdown>,
+    pub(super) disconnects: super::disconnect_warp::State,
 }
 impl System {
     pub(crate) fn system_id(&self) -> i64 { self.id }
     /// This actor process. Law installation refuses a claim from another one.
     pub(crate) fn actor_incarnation(&self) -> u64 { self.actor_incarnation }
     pub(crate) fn sde(&self) -> Option<&infinity_sde::Sde> { self.projection_sde.as_deref() }
+    pub(super) fn replace_slim(&mut self, id: i64, slim: Vec<(&'static str, marshal::Value)>) {
+        self.balls.get_mut(&id).expect("resident ball").slim = slim;
+    }
     pub(crate) fn progress_registry(&self) -> &crate::progress::Registry { &self.progress_registry }
     pub fn new(id: i64, registry: Arc<Pilots>, unix_ms: i64) -> Self {
         let current_time = unix_ms.div_euclid(MILLISECONDS_PER_SECOND);
@@ -376,6 +386,7 @@ impl System {
         let id = ball.id;
         self.balls.insert(ball.id, ball);
         self.scene_insert(id);
+        self.refresh_force_field(id);
         self.refresh_cyno_pilot(id);
         if self.actor_combat.get(&id).is_some_and(|record| matches!(record.phase, combat::CombatPhase::Dying { .. } | combat::CombatPhase::Transition { .. })
             && !record.has_loaded_obligations()) {
@@ -416,11 +427,14 @@ impl System {
     /// client clear happens only in the queued exit action.
     pub(in crate::space) fn take_for_scene_exit(&mut self, id: i64) -> Option<(Ball, SceneExit)> {
         if self.structure_access_held(id) {return None;}
+        self.forget_force_field(id);
         crate::services::crimewatch::police::departed(self, id);
         self.cancel_self_destruct(id);
+        self.disconnect_scene_exit(id);
         crate::space::abyssal::receiver_leave(self, id);
         self.abyssal_arrivals.remove(&id);
         self.break_skyhook_links(id);
+        self.ess_departure(id);
         self.missile_departure(id);
         self.drone_controller_lost(id);
         self.drone_removed(id);
@@ -611,6 +625,7 @@ impl System {
 
 
     pub(crate) fn cloak_obstructed(&self, ship: i64) -> bool {
+        if self.ess_restricted(ship) { return true; }
         let Some(me) = self.sampled_ball(ship) else { return true };
         self.balls.values().filter(|other| other.id != ship && other.cloak == 0).any(|other|
             dist(me.pos, other.position_at(self.ms)) - f64::from(me.radius) - f64::from(other.radius) < MIN_CLOAKING_DISTANCE)
@@ -625,7 +640,7 @@ impl System {
         self.actions.push_back((self.current_time, Box::new(move |s, stamp| {
             if !s.ball_token_current(token) { return; }
             let current = s.module_cloaks.get(&ship).is_some_and(|cloak| Arc::ptr_eq(&cloak.generation, &generation));
-            if !current || !guard(s) || s.ball(ship).is_none_or(|b| b.cloak != 0) {
+            if !current || s.structure_access_held(ship) || !guard(s) || s.ball(ship).is_none_or(|b| b.cloak != 0) {
                 if current {
                     s.module_cloaks.remove(&ship);
                     generation.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -637,6 +652,7 @@ impl System {
                 return;
             }
             s.break_skyhook_links(ship);
+            s.ess_departure(ship);
             if let Some(cloak) = s.module_cloaks.get_mut(&ship) { cloak.started_ms = Some(s.ms); }
             s.present_cloak(token, stamp);
             if let Some(ball) = s.balls.get_mut(&ship) {
@@ -729,49 +745,6 @@ impl System {
             }
         })));
     }
-    /// Queue a command for the next destiny boundary, retaining its enqueue stamp.
-    pub fn command(&mut self, ship: i64, f: impl FnOnce(&mut Ball, i64, &System) -> Vec<Value> + Send + 'static) {
-        let token = self.capture_ball(ship);
-        self.actions.push_back((self.current_time, Box::new(move |s, stamp| {
-            if token.is_some_and(|token| s.ball_token_current(token)) {
-                let collisions = s.scene_action_collisions();
-                s.apply_command(ship, stamp, collisions, f);
-            }
-        })));
-    }
-
-    /// Apply one stamped command inside the ordered stream. The earlier
-    /// prefix's ready work settles first and the source's old published home
-    /// is captured; the ball is changed, returned and its ready position
-    /// refreshed, then the shared delta settles so new holders arrive only
-    /// through the result-state Add. The command's own events go only to
-    /// bindings that held the exact token before and still hold it.
-    fn apply_command(&mut self, ship: i64, stamp: i64, collisions: bool,
-        f: impl FnOnce(&mut Ball, i64, &System) -> Vec<Value>) {
-        self.settle_scene(stamp, collisions, false);
-        let token = self.ball_token(ship);
-        let (home, global) = token.map_or((None, false), |token| self.scene_home(token));
-        let Some(mut ball) = self.balls.remove(&ship) else { return };
-        ball.last_ms = self.current_time * MILLISECONDS_PER_SECOND;
-        let old_warp = (ball.mode == MODE_WARP).then_some(
-            (ball.effect_stamp, ball.goto, ball.warp.min_range.to_bits(), ball.warp.factor));
-        let events = f(&mut ball, stamp, self);
-        if old_warp.is_some_and(|old| ball.mode != MODE_WARP
-            || old != (ball.effect_stamp, ball.goto, ball.warp.min_range.to_bits(), ball.warp.factor)) {
-            self.cancel_warp_intent(ship);
-        }
-        ball.interpolation_anchor_ms = self.ms;
-        ball.old_pos = ball.pos;
-        ball.old_vel = ball.vel;
-        ball.segment_acceleration = None;
-        self.balls.insert(ship, ball);
-        self.refresh_scene_location(ship);
-        self.settle_scene(stamp, collisions, false);
-        if !events.is_empty() {
-            if let Some(token) = token {
-                self.emit_destiny(DestinyAudience::Retained { token, bubble: home, global }, events);
-            }
-        }
-    }
 }
+mod commands;
 #[cfg(all(test, any(feature = "tests-combat", feature = "tests-effects", feature = "tests-lua", feature = "tests-runtime", feature = "tests-ships", feature = "tests-slash", feature = "tests-social", feature = "tests-space")))] pub(crate) mod tests;

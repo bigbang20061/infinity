@@ -1,6 +1,6 @@
 //! Cold construction of a `Fit` from persisted hull, character and projection
-//! rows. Typed item and character snapshots take at most two statements;
-//! later evaluation and committed patches reuse the nodes this loader built.
+//! rows. Typed item and character snapshots and one adaptation subject snapshot
+//! are read only here; later evaluation and committed patches reuse their inputs.
 //! Mirrors the same dogma sources as the parent fit module. Activation,
 //! overload and projection lifetime stay with their callers: this loader only
 //! snapshots the rows and runtime sets it is given. Cargo starts empty here;
@@ -36,6 +36,9 @@ impl Fit {
         let mut character_snapshot = if let Some(owner) = char_id {
             Some(fit_dao::snapshot::character(db, owner, at, supplied_skills.is_some()).await.map_err(db_err)?)
         } else { None };
+        let adaption = if let Some(owner) = char_id {
+            super::adaption::load(db, owner).await?
+        } else { Default::default() };
         let ship_type = snapshot.ship_type;
         let (trained, installations) = if let Some(skills) = supplied_skills {
             (skills.to_vec(), supplied_installations.unwrap_or(&[]).to_vec())
@@ -113,7 +116,7 @@ impl Fit {
         }
         let character = char_id.map(|_| character::CharacterInputs {
             clone_state: character_snapshot.as_ref().map(infinity_service::skills::CloneState::from_character).unwrap_or_default(),
-            at, attributes: character, trained, installations, brain: brain_inputs });
+            at, attributes: character, trained, installations, brain: brain_inputs, adaption });
         let ship_id = (ship > 0 && sde.types.get(ship_type).and_then(|data| data.category_id) == Some(CATEGORY_SHIP)).then_some(ship);
         let charged: HashMap<i32, &infinity_storage::dao::items::charges::Charge> = charges.iter().map(|r| (r.flag_id, r)).collect();
         let loaded_seeds = modules.iter().filter_map(|m| {

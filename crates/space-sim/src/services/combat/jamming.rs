@@ -35,6 +35,13 @@ pub(crate) fn clear(s: &mut System, ship: i64) {
     }
 }
 
+pub(crate) fn field_entry(s: &mut System, ship: i64) {
+    clear(s, ship);
+    let outgoing: Vec<_> = state().jammed.iter().flat_map(|(&target, records)| {
+        records.keys().filter_map(move |&(source, module)| (source == ship).then_some((module, target)))
+    }).collect();
+    for (module, target) in outgoing { remove(s, ship, module, target); }
+}
 fn publish_stop(s: &System, source: i64, module: i64, target: i64, record: Jam) {
     for pilot in record.recipients.into_iter().flatten() {
         let (event, args) = notify::jam(source, module, target, false, record.started, 0.0);
@@ -64,6 +71,7 @@ fn remove_matching(s: &mut System, source: i64, module: i64, target: i64, genera
 
 /// Apply a successful roll inside the victim's system actor.
 pub(crate) fn apply(s: &mut System, source: i64, module: i64, target: i64, duration_ms: f64) {
+    if s.force_field_blocks(source, target) { return; }
     if !duration_ms.is_finite() || duration_ms <= 0.0 { return; }
     let Some(victim) = s.ball(target) else { return };
     let victim_pilot = victim.char_id;

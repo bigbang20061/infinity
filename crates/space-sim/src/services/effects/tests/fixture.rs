@@ -5,6 +5,28 @@
 use crate::{db::Db, space::{Ball, WarpState, MODE_STOP}};
 #[cfg(feature = "tests-effects")] use infinity_storage::Error;
 
+/// Place the field edge just behind the chosen ship along the arena's X axis.
+/// The tower itself remains clear of the hull and has no persistent test rows.
+#[cfg(any(feature = "tests-effects", all(feature = "tests-ships", feature = "tests-runtime")))]
+pub(in crate::services) async fn shield(world: &crate::space::World, system: i64, ship: i64, depth: f64)
+    -> crate::services::starbases::Snapshot {
+    let ball = world.ball(system, ship).await.unwrap();
+    let type_id = 12235;
+    let radius = world.sde().starbases.deployable(type_id).unwrap().shield_radius;
+    let mut position = ball.pos;
+    position[0] += radius - depth;
+    let id = crate::services::missions::NEXT_NPC_ID.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
+    let row = crate::services::starbases::Snapshot {
+        item_id: id, type_id, system_id: system, position, corp_id: ball.corp_id, alliance_id: None,
+        pos_state: 4, pos_timestamp: None, free: false, version: 1, harmonic: 998877,
+        allow_corp: true, allow_alliance: false, field_id: Some(id + 1), field_started_ms: Some(5000),
+        password_generation: 1, hp: [1.0; 3], pos_delay_ms: 0, alert_ms: None,
+    };
+    world.project_starbase(row.clone(), false).await.unwrap();
+    assert_eq!(world.with(system, move |s| s.inside_force_field_ball(ship)).await.flatten(), Some(id));
+    row
+}
+
 #[cfg(feature = "tests-effects")]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::services) async fn item(db: &Db, type_id: i32, owner: i64, location: i64, flag: i32, quantity: i64, singleton: bool, online: bool) -> Result<i64, Error> {

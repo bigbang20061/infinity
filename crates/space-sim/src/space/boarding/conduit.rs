@@ -1,12 +1,13 @@
-//! Atomic black-ops and industrial Conduit settlement for cynoTravelSvc.py.
-//! One source cohort shares one condition checkpoint, fuel payment, transaction
-//! and actor publication. Items, character locations, jump timers, combat facts
-//! and bounty buckets use their existing persistence owners. Arbitrary
-//! multi-source transfers and commit-unknown recovery are not supported.
+//! Atomic Conduit and random-jump filament cohort settlement for cynoTravelSvc.py
+//! and randomJumpSvc.py. One source cohort shares one condition checkpoint,
+//! item payment, transaction and actor publication. Items, character locations,
+//! combat facts and bounty buckets use their existing persistence owners.
+//! Only Conduits resolve cynos, debit capacitor and update jump fatigue.
+//! Arbitrary multi-source transfers and commit-unknown recovery are unsupported.
 use super::*;
 use infinity_core::session::OnlineSession;
 use infinity_service::call::{db_err, notify_error};
-use crate::services::ship::{conduit::{Arrival, Cost}, jump_drive};
+use crate::services::ship::{conduit::{Arrival, ArrivalKind}, jump_drive};
 
 #[path = "conduit/admission.rs"]
 mod admission;
@@ -21,6 +22,11 @@ pub(crate) struct Member {
     pub position: infinity_core::vector::V3,
     pub fatigue: f64,
     pub sender: NotifyTx,
+}
+
+pub(crate) enum Cost {
+    Conduit(crate::services::ship::conduit::Cost),
+    Filament(crate::services::random_jump::Cost),
 }
 
 pub(crate) struct Plan {
@@ -55,7 +61,7 @@ impl World {
     /// Success means the owned worker accepted the entire operation. Its
     /// completion owns every real session terminal, independent of this receipt.
     pub(crate) async fn checkpoint_conduit(&self, db: Db, plan: Plan, transition: CombatTransition,
-        market: infinity_economy::market::economy_lock::Guard,
+        market: Option<infinity_economy::market::economy_lock::Guard>,
         gates: Vec<tokio::sync::OwnedMutexGuard<()>>,
         admissions: (crate::space::containment::ActorAdmission, Option<crate::space::containment::ActorAdmission>),
         completion: Completion) -> Result<(), CallError> {
@@ -184,13 +190,19 @@ async fn execute(world: &Arc<World>, db: &Db, plan: Plan, transition: &CombatTra
     let anchor_ship = travelers.iter().find(|member| member.expected.character_id == anchor).ok_or_else(unavailable)?.ship;
     let (token, snapshot) = transition.entries.iter().find(|(_, state)| state.item_id == anchor_ship).ok_or_else(unavailable)?;
     let (token, generation) = (*token, snapshot.generation);
-    let target = cost.target.clone();
-    if world.with(dest, move |s| target.resolve(s, anchor)).await.flatten().is_none() { return Err(unavailable()); }
-    let (capacity, tau, amount) = (cost.capacity, cost.tau, cost.capacitor);
-    let debit = world.with(source, move |s| crate::services::combat::groups_health::jump_drive::debit(s,
-        anchor_ship, generation, token, capacity, tau, amount)).await.flatten()
-        .ok_or_else(|| notify_error(infinity_core::messages::ship::JUMP_CAPACITOR))?;
-    *payment = Some((anchor_ship, generation, token, debit));
+    let kind = match &cost {
+        Cost::Conduit(cost) => {
+            let target = cost.target.clone();
+            if world.with(dest, move |s| target.resolve(s, anchor)).await.flatten().is_none() { return Err(unavailable()); }
+            let (capacity, tau, amount) = (cost.capacity, cost.tau, cost.capacitor);
+            let debit = world.with(source, move |s| crate::services::combat::groups_health::jump_drive::debit(s,
+                anchor_ship, generation, token, capacity, tau, amount)).await.flatten()
+                .ok_or_else(|| notify_error(infinity_core::messages::ship::JUMP_CAPACITOR))?;
+            *payment = Some((anchor_ship, generation, token, debit));
+            ArrivalKind::Conduit
+        }
+        Cost::Filament(_) => ArrivalKind::Filament,
+    };
     let snapshots: Vec<_> = transition.entries.iter().map(|(_, state)| state.clone()).collect();
     let reservations: Vec<_> = transition.entries.iter().map(|(token, state)| (state.item_id, *token, state.generation)).collect();
     let facts = transition.facts.clone();
@@ -203,6 +215,7 @@ async fn execute(world: &Arc<World>, db: &Db, plan: Plan, transition: &CombatTra
     let sde = world.sde().clone();
     let sender = members.iter().find(|member| member.expected.character_id == anchor).ok_or_else(unavailable)?.sender.clone();
     let inputs = Arc::new((travelers.clone(), snapshots, facts, occurrences, receipts, cost, sde));
+    let publication_inputs = inputs.clone();
     let cargo = db.transaction(|tx, outbox: &mut crate::db::outbox::Outbox| {
         let inputs = inputs.clone();
         Box::pin(async move {
@@ -224,11 +237,16 @@ async fn execute(world: &Arc<World>, db: &Db, plan: Plan, transition: &CombatTra
                     return Err(CallError::Internal(anyhow::anyhow!("Conduit condition was not checkpointed")));
                 }
             }
-            let cargo = cost.spend_in(tx, outbox, sde, anchor, anchor_ship).await?;
+            let (cargo, pvp) = match cost {
+                Cost::Conduit(cost) => (cost.spend_in(tx, outbox, sde, anchor, anchor_ship).await?, Vec::new()),
+                Cost::Filament(cost) => cost.spend_in(tx, outbox, sde, anchor, anchor_ship).await?,
+            };
             for (traveler, &occurrence) in travelers.iter().zip(occurrences) {
                 let character = traveler.expected.character_id;
-                let old = infinity_storage::dao::characters::jump_timers::get(tx, character).await.map_err(db_err)?.ok_or_else(unavailable)?;
-                jump_drive::write_timers(tx, outbox, character, old, now, cost.distance, traveler.fatigue).await?;
+                if let Cost::Conduit(cost) = cost {
+                    let old = infinity_storage::dao::characters::jump_timers::get(tx, character).await.map_err(db_err)?.ok_or_else(unavailable)?;
+                    jump_drive::write_timers(tx, outbox, character, old, now, cost.distance, traveler.fatigue).await?;
+                }
                 infinity_storage::dao::characters::clones::end_recloner_arrival(tx, character, traveler.ship).await.map_err(db_err)?;
                 infinity_storage::dao::items::ship::position(tx, traveler.ship, dest, traveler.position).await.map_err(db_err)?;
                 if source != dest { infinity_storage::dao::characters::ship::location(tx, character, dest, ancestry.0, ancestry.1).await.map_err(db_err)?; }
@@ -240,9 +258,9 @@ async fn execute(world: &Arc<World>, db: &Db, plan: Plan, transition: &CombatTra
                     char_id: character, ship_id: traveler.ship, from_system_id: source, to_system_id: dest });
             }
             for receipt in receipts { receipt.write_in(tx).await?; }
-            Ok((written, cargo))
+            Ok((written, cargo, pvp))
         })
-    }, |(written, cargo), outbox| async move {
+    }, |(written, cargo, pvp), outbox| async move {
         for receipt in &publication_receipts { let _ = receipt.acknowledge(world).await; }
         acknowledge_facts(world, source, publication_facts, written.clone()).await;
         let mut snapshots = publication_snapshots;
@@ -251,12 +269,22 @@ async fn execute(world: &Arc<World>, db: &Db, plan: Plan, transition: &CombatTra
             if written.saved(state.item_id) { state.saved_revision = state.revision; }
             if state.item_id == anchor_ship { state.cargo_view = cargo.take().expect("one anchor hull"); }
         }
+        let mut members = members;
+        let arrival_cloak_until = if matches!(kind, ArrivalKind::Filament) {
+            let until = filetime_now() + infinity_core::time::filetime_ticks_from_seconds(
+                crate::services::ship::JUMP_CLOAK_SECONDS);
+            for member in &mut members { member.prepared.ball.cloak_until = until; }
+            until
+        } else { cloak_until };
         publish(world, source, dest, anchor, members, publication_travelers, reservations, snapshots, scopes).await;
-        crate::db::outbox::dispatch_sender((), outbox, world, Some(&sender))
+        if let Cost::Filament(cost) = &publication_inputs.5 {
+            cost.after_commit(world, source, dest, anchor, pvp).await;
+        }
+        crate::db::outbox::dispatch_sender(arrival_cloak_until, outbox, world, Some(&sender))
     }).await;
-    cargo?;
+    let cloak_until = cargo?;
     Ok(travelers.iter().map(|member| Arrival { character: member.expected.character_id, ship: member.ship,
-        dest, ancestry, cloak_until, anchor }).collect())
+        dest, ancestry, cloak_until, anchor, kind }).collect())
 }
 
 async fn publish(world: &World, source: i64, dest: i64, anchor: i64, members: Vec<Member>, travelers: Arc<Vec<Traveler>>,

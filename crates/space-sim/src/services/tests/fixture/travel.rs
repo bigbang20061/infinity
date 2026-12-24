@@ -24,6 +24,10 @@ pub(crate) async fn admit_fixture_ship(db: &Db, world: &std::sync::Arc<space::Wo
 }
 
 pub(crate) fn gate_pair(sde: &infinity_sde::Sde) -> (i64, i64, i64, i64) {
+    gate_pair_where(sde, |_, _| true)
+}
+
+pub(crate) fn gate_pair_where(sde: &infinity_sde::Sde, accept: impl Fn(i64, i64) -> bool) -> (i64, i64, i64, i64) {
     let has_geometry = |id| sde.map.celestial(id)
         .is_some_and(|c| c.x.is_some() && c.y.is_some() && c.z.is_some());
     sde.map.all_celestials().find_map(|celestial| {
@@ -31,7 +35,7 @@ pub(crate) fn gate_pair(sde: &infinity_sde::Sde) -> (i64, i64, i64, i64) {
         let (to, origin, destination) = (gate.dest_stargate_id?, gate.solar_system_id?, gate.dest_solar_system_id?);
         let ancestry = |system| sde.map.system(system)
             .is_some_and(|s| s.constellation_id.is_some() && s.region_id.is_some());
-        (origin != destination && has_geometry(celestial.item_id) && has_geometry(to) && ancestry(origin) && ancestry(destination))
+        (origin != destination && accept(origin, destination) && has_geometry(celestial.item_id) && has_geometry(to) && ancestry(origin) && ancestry(destination))
             .then_some((celestial.item_id, to, origin, destination))
     }).expect("SDE stargate pair with coordinates and ancestry")
 }

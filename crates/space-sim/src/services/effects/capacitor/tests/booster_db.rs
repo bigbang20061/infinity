@@ -1,7 +1,7 @@
 //! Real-database regression for capacitor booster charge consumption and injection.
 use crate::services::fit::Fit;
 use super::*;
-use crate::services::combat::groups_health::tests::drain_exact;
+use crate::services::combat::groups_health::{drain_exact_guarded, tests::drain_exact};
 use std::sync::{Arc, atomic::AtomicBool};
 use infinity_core::{
     consts::{dogma::ATTR_CAPACITOR_BONUS, dogma::ATTR_CAPACITOR_CAPACITY, dogma::ATTR_CHARGE, dogma::ATTR_QUANTITY, dogma::ATTR_RECHARGE_RATE, CATEGORY_CHARGE, CATEGORY_MODULE, CATEGORY_SHIP, dogma::EFFECT_POWER_BOOSTER, FLAG_FITTING_FIRST},
@@ -279,4 +279,91 @@ async fn guarded_transfer_inherits_only_after_accepted_assistance() {
     drop(world);
     fixture::cleanup(&db, f).await.unwrap();
     result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated INFINITY_TEST_DATABASE_URL with SDE; run serially"]
+async fn targeted_capacitor_results_checkpoint_only_actual_energy() {
+    use crate::services::combat::tests::remote_repair_db as fixture;
+    use crate::services::combat::groups_health::capacitor_snapshot;
+    use crate::lua::events::{GameEvent, combat::CombatActionKind};
+    use infinity_core::binary_amount::BinaryAmount;
+    crate::tests::init_config();
+    let db = Db::connect(&crate::tests::database::test_database()).await.unwrap();
+    let sde = Arc::new(crate::sde::load(&db).await.unwrap());
+    let ship_type = sde.types.iter().find(|row| row.published == Some(true) && row.category_id == Some(CATEGORY_SHIP)
+        && row.attribute(ATTR_CAPACITOR_CAPACITY).is_some_and(|value| value > 0.0)).unwrap().type_id;
+    for (kind, action_kind) in [(EffectKind::CapTransfer, CombatActionKind::CapacitorTransfer),
+        (EffectKind::Neutralizer, CombatActionKind::CapacitorNeutralization),
+        (EffectKind::Nosferatu, CombatActionKind::CapacitorLeech)] {
+        let (module_type, effect) = sde.types.iter().filter(|row| row.published == Some(true) && row.category_id == Some(CATEGORY_MODULE))
+            .find_map(|row| row.effects().iter().filter_map(|entry| registry::resolve(&sde, entry.effect_id))
+                .find(|effect| effect.kind == kind).map(|effect| (row.type_id, effect))).unwrap();
+        let f = fixture::create(&db, ship_type, module_type, 1).await.unwrap();
+        for ship in [f.ship, f.victim] {
+            infinity_storage::dao::items::dogma::set_override(&db, ship, ATTR_CAPACITOR_CAPACITY, 100.0).await.unwrap();
+            infinity_storage::dao::items::dogma::set_override(&db, ship, ATTR_RECHARGE_RATE, f64::MAX).await.unwrap();
+        }
+        let world = World::new(db.clone(), sde.clone(), 1);
+        let _notices = fixture::install_pair(&db, &world, 1, f, ship_type).await;
+        crate::services::tests::fixture::bind_cold(&world, 1, ship_type, &[(f.source, f.ship), (f.target, f.victim)]).await;
+        crate::services::crimewatch::control::set_safety(&db, &world, f.source,
+            crate::services::crimewatch::control::SafetyLevel::None).await.unwrap();
+        drain_exact(&db, &world, 1, f.ship, 10.0).await.unwrap();
+        if kind != EffectKind::Nosferatu { drain_exact(&db, &world, 1, f.victim, 30.0).await.unwrap(); }
+        let before_source = capacitor_snapshot(&db, &world, 1, f.ship).await.unwrap().unwrap().level;
+        let before_target = capacitor_snapshot(&db, &world, 1, f.victim).await.unwrap().unwrap().level;
+        let effect_id = effect.id;
+        let source = world.with(1, move |s| s.prepare_combat_source(f.ship, Some(f.module), Some(effect_id), Some(module_type),
+            infinity_service::facts::FactOrigin::Natural, crate::space::targeting::next_generation(), 1, 1,
+            |s| s.pilot_ball(f.source).is_some_and(|ball| ball.id == f.ship))).await.unwrap().unwrap();
+        let attempt = crate::services::effects::space_source::PreparedCombatAttempt::new(source, Arc::downgrade(&world), 1);
+        let attempt = if kind == EffectKind::CapTransfer { attempt } else { attempt.enqueue_canonical(&world).await.unwrap() };
+        let illegal = crate::services::crimewatch::classify(&db, &world, 1, f.source, f.target).await.unwrap();
+        let guard = NpcCapacitorGuard::Attack { source: f.ship, target: f.victim, source_guard: None, player: None,
+            optimal: 1000.0, falloff: 0.0, effect_id };
+        apply_capacitor_effect(&world, 1, f.victim, 1000.0, None, guard, kind, false, attempt, illegal).await.unwrap();
+        let after_source = capacitor_snapshot(&db, &world, 1, f.ship).await.unwrap().unwrap().level;
+        let after_target = capacitor_snapshot(&db, &world, 1, f.victim).await.unwrap().unwrap().level;
+        let actual = match kind {
+            EffectKind::CapTransfer => after_target - before_target,
+            EffectKind::Neutralizer => before_target - after_target,
+            EffectKind::Nosferatu => (before_target - after_target).min(after_source - before_source),
+            _ => unreachable!(),
+        };
+        let expected = match kind {
+            EffectKind::CapTransfer => 100.0 - before_target,
+            EffectKind::Neutralizer => before_target,
+            EffectKind::Nosferatu => before_target.min(100.0 - before_source),
+            _ => unreachable!(),
+        };
+        assert_eq!(actual, expected);
+        match kind {
+            EffectKind::CapTransfer => assert_eq!(after_target, 100.0),
+            EffectKind::Neutralizer => assert_eq!(after_target, 0.0),
+            EffectKind::Nosferatu => assert_eq!(after_source, 100.0),
+            _ => unreachable!(),
+        }
+        let checkpoint = world.with(1, |s| crate::space::snapshot::capture_fact_checkpoint(s).unwrap().unwrap()).await.unwrap();
+        let rows: Vec<_> = checkpoint.events().filter(|captured| matches!(&captured.event,
+            GameEvent::CombatActionsApplied { action_kind: found, .. } if *found == action_kind)).collect();
+        assert_eq!(rows.len(), 1);
+        let captured = &rows[0];
+        let GameEvent::CombatActionsApplied { source: actor, target, actions, .. } = &captured.event else { unreachable!() };
+        assert_eq!((actor.item_id, actor.incarnation, target.item_id, target.character_id),
+            (f.ship, source.entity.incarnation, f.victim, Some(f.target)));
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].amounts[0], BinaryAmount::from_f64(actual).unwrap());
+        let key = crate::db::outbox::SourceKey::canonical(captured.event.kind(), captured.identity, captured.ordinal);
+        world.flush_positions().await.unwrap();
+        let stored = crate::dao::progress::source(&db, "business", key.as_str()).await.unwrap().expect("durable capacitor result");
+        assert_eq!(stored.event, captured.event);
+        fixture::remove_pair(&world, 1, f).await;
+        world.flush_positions().await.unwrap();
+        db.execute("DELETE FROM game.item_attributes WHERE item_id = ANY($1)", &[&&[f.ship, f.victim][..]]).await.unwrap();
+        db.transaction(|tx, _: &mut ()| Box::pin(async move {
+            crate::services::tests::fixture::cleanup_progress(tx, &[f.account, f.source, f.target], &[f.source, f.target]).await
+        }), |(), ()| async { Ok(()) }).await.unwrap();
+        fixture::cleanup(&db, f).await.unwrap();
+    }
 }

@@ -9,8 +9,6 @@ use infinity_storage::dao::{characters::jump_timers::{self, Timers}, items::load
 use infinity_service::call::notify_error;
 use std::sync::{Arc, atomic::AtomicBool};
 
-/// IAU light year in metres, used by the static map coordinates.
-const LIGHT_YEAR: f64 = 9_460_730_472_580_800.0;
 /// SDE mobile ordinary/covert root to the corresponding cynosural field family.
 const MOBILE_FAMILIES: [(i32, i32); 2] = [(57319, 21094), (59630, 28650)];
 /// Cynosural arrival gameplay rule: sources with no positive configured
@@ -190,7 +188,7 @@ pub(crate) fn distance(sde: &infinity_sde::Sde, source: i64, dest: i64) -> Resul
         let row = sde.map.system(id).ok_or_else(|| notify_error(messages::ship::JUMP_RANGE))?;
         Ok([required(row.x, "system x")?, required(row.y, "system y")?, required(row.z, "system z")?])
     };
-    let distance = space::dist(coordinates(source)?, coordinates(dest)?) / LIGHT_YEAR;
+    let distance = space::dist(coordinates(source)?, coordinates(dest)?) / infinity_core::consts::random_jump::METERS_PER_LIGHT_YEAR;
     if !distance.is_finite() || distance <= 0.0 { return Err(notify_error(messages::ship::JUMP_RANGE)); }
     Ok(distance)
 }

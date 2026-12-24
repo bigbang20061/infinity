@@ -73,7 +73,7 @@ pub(crate) mod loss;
 pub(crate) mod killmarks;
 #[cfg(all(test, any(feature = "tests-ships", feature = "tests-combat", feature = "tests-gateway")))]
 #[path = "tests/transition_fixture.rs"]
-pub(in crate::services) mod transition_fixture;
+pub(crate) mod transition_fixture;
 
 
 /// Existing server policy: round to nearest milli-AU/s and floor at 500.
@@ -89,7 +89,7 @@ fn required<T>(value: Option<T>, field: &str) -> Result<T, CallError> {
     value.ok_or_else(|| CallError::Internal(anyhow::anyhow!("missing SDE {field}")))
 }
 
-fn ancestry(sde: &infinity_sde::Sde, system: i64) -> Result<(i64, i64), CallError> {
+pub(in crate::services) fn ancestry(sde: &infinity_sde::Sde, system: i64) -> Result<(i64, i64), CallError> {
     let row = required(sde.map.system(system), "solar system")?;
     Ok((required(row.constellation_id, "constellation ID")?, required(row.region_id, "region ID")?))
 }
@@ -247,7 +247,7 @@ const LOCAL_CHAT_INVITE_DELAY_MS: u64 = 2000;
 /// Existing server timing for stopping the wormhole effects.CloakRegardless effect.
 const WORMHOLE_EFFECT_STOP_DELAY_MS: u64 = 3000;
 /// Arrival cloak duration in seconds (`appConst.invulnerabilityRestoring`).
-const JUMP_CLOAK_SECONDS: i64 = 60;
+pub(crate) const JUMP_CLOAK_SECONDS: i64 = 60;
 
 async fn publish_ship(world: &space::World, system: i64, ship: balls::PreparedShip,
     market: &infinity_economy::market::economy_lock::Guard) -> Result<(), CallError> {

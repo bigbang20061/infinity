@@ -13,6 +13,7 @@ use crate::client::Client;
 pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> Option<CallResult> {
     match call.service {
         "fwCharacterEnlistmentMgr" => {
+            if let Some(result) = super::facwar::dispatch(c, call).await { return Some(result); }
             let context = infinity_social::mail::runtime::Context { db: &c.db, sde: &c.sde, session: &c.session, runtime: c.world.as_ref(), user_id: c.login.user_id };
             infinity_social::agency::fw_character_enlistment_mgr::dispatch(&context, call).await
         }

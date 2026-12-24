@@ -12,6 +12,10 @@ pub async fn list(ex:&(impl Executor+?Sized),system:Option<i64>,corporation:Opti
     Ok(ex.query(concat!("SELECT ",columns!()," FROM game.skyhooks WHERE ($1::bigint IS NULL OR system_id=$1) AND ($2::bigint IS NULL OR corporation_id=$2) ORDER BY item_id"),&[&system,&corporation]).await?.iter().map(SkyhookRow::from_row).collect())
 }
 pub async fn insert(ex:&(impl Executor+?Sized),r:&SkyhookRow)->Result<(),Error> {
+    ex.execute("INSERT INTO game.planet_orbitals(planet_id,item_id,kind) VALUES ($1,$2,'skyhook')", &[&r.planet_id,&r.item_id]).await?;
+    create(ex,r).await
+}
+pub(super) async fn create(ex:&(impl Executor+?Sized),r:&SkyhookRow)->Result<(),Error> {
     ex.execute("INSERT INTO game.skyhooks (item_id, silo_id, system_id, planet_id, corporation_id, alliance_id, take_acl, active, state, revision, content_version, definitions_version, settled_at, deployed_at, activation_at, reinforced_until, window_start, window_end, window_generation, window_announced, window_open, link_character, link_ship, link_started, link_complete, shield, armor, hull, silo_shield, x, y, z, repair_at, link_alerts) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)",&[&r.item_id, &r.silo_id, &r.system_id, &r.planet_id, &r.corporation_id, &r.alliance_id, &r.take_acl, &r.active, &r.state, &r.revision, &r.content_version, &r.definitions_version, &r.settled_at, &r.deployed_at, &r.activation_at, &r.reinforced_until, &r.window_start, &r.window_end, &r.window_generation, &r.window_announced, &r.window_open, &r.link_character, &r.link_ship, &r.link_started, &r.link_complete, &r.shield, &r.armor, &r.hull, &r.silo_shield, &r.x, &r.y, &r.z,&r.repair_at,&r.link_alerts]).await?;
     ex.execute("INSERT INTO game.skyhook_settings(item_id) VALUES ($1)",&[&r.item_id]).await?;
     Ok(())

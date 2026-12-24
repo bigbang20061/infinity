@@ -24,6 +24,15 @@ use std::sync::Arc;
 use super::destination::ParentSnapshot;
 
 pub(in crate::services::inventory) mod plan;
+
+/// A nested container or stored hull cannot turn a facility into an
+/// ordinary inventory endpoint, even for its personal owner.
+pub(super) fn reject_facilities(sde: &Sde, mut types: impl Iterator<Item = i32>) -> Result<(), CallError> {
+    if types.any(|ty| sde.structures.get(ty).is_some() || crate::services::starbases::facilities::released(sde, ty)) {
+        return Err(notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION));
+    }
+    Ok(())
+}
 pub(super) async fn capture_parents(ex: &(impl Executor + ?Sized), sde: &Sde, endpoints: &[Endpoint]) -> Result<Vec<ParentSnapshot>, CallError> {
     let mut ids: Vec<_> = endpoints.iter().map(|endpoint| endpoint.location).collect();
     ids.sort_unstable();
@@ -46,6 +55,8 @@ pub(super) async fn lock_parents<'tx>(
     let mut requests: Vec<_> = write_ids.iter().map(|id| LockRequest { item_id: *id, strength: LockStrength::Update }).collect();
     for location in items.iter().map(|item| item.location_id).chain(parents.iter().map(|parent| parent.item.item_id)) {
         let ancestry = infinity_storage::dao::items::deliveries::ancestry(ex, location).await.map_err(db_err)?;
+        super::reject_orbital_move(0, &ancestry, &[])?;
+        reject_facilities(sde, ancestry.iter().map(|row| row.type_id))?;
         requests.extend(infinity_service::items::custody::parent_requests(sde,
             ancestry.iter().map(|row| (row.item_id, row.type_id)), LockStrength::Update, LockStrength::Share)?);
         lineages.push((location, ancestry));
@@ -77,6 +88,7 @@ fn same_snapshot(before: &[Item], current: &[Item]) -> bool {
 
 
 pub(super) async fn mutation_corporate(ex: &(impl Executor + ?Sized), sde: &Sde, item: &Item, me: i64, station: Option<i64>, shared: bool) -> Result<bool, CallError> {
+    if super::access::structure_root(sde, item) { return Err(notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION)); }
     super::audit::refuse_locked(ex, sde, item).await?;
     if shared && station.is_none() { return Ok(false); }
     if let Some(allowed) = custody_allowed(ex, sde, item.item_id, me, station, true).await? {
@@ -285,6 +297,16 @@ pub(super) async fn merge_operations(c: &mut Client, container: &Container, sour
                 // admission: the re-checked lineage only names which root
                 // each op touches. A foreign-source merge into a depot is an
                 // Add; same-depot stacking and taking out are Take.
+                let mut launches = std::collections::BTreeSet::new();
+                for parent in &parents {
+                    let Some(root) = parent.ancestry.iter().find(|row| row.type_id == infinity_sde::planetary::TYPE_LAUNCH_CONTAINER) else { continue };
+                    if items.iter().any(|item| item.location_id == parent.item.item_id && ops.iter().any(|&(_, dest, _)| dest == item.item_id)) {
+                        return Err(notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION));
+                    }
+                    let system = space_system.ok_or_else(|| notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION))?;
+                    crate::space::planetary_launch::access(tx, root.item_id, me, system).await?;
+                    launches.insert((root.item_id, system));
+                }
                 for &(source, dest, _) in &ops {
                     let (Some(src), Some(dst)) = (items.iter().find(|item| item.item_id == source),
                         items.iter().find(|item| item.item_id == dest)) else { continue };
@@ -326,10 +348,19 @@ pub(super) async fn merge_operations(c: &mut Client, container: &Container, sour
                         .ok_or_else(|| notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION))?.empty;
                     if before != after { empty_changes.push((id, after, token)); }
                 }
-                Ok((used, empty_changes))
+                let mut collected = Vec::new();
+                for (root, system) in launches {
+                    if crate::space::planetary_launch::collect(tx, outbox, root, me, system).await? {
+                        collected.push((root, system));
+                    }
+                }
+                Ok((used, empty_changes, collected))
             })
         },
-        |(used, changes), outbox| async move {
+        |(used, changes, collected), outbox| async move {
+            for (root, system) in collected {
+                c.world.post(system, move |actor| { actor.remove_ball(root); });
+            }
             if let Some(system) = space_system {
                 for (id, empty, token) in changes {
                     c.world.with(system, move |actor| super::reachability::publish_can_empty(actor, id, token, empty)).await;

@@ -23,9 +23,9 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 /// Sample only victims within the inclusive radius; the source is never hit.
 pub(crate) fn victims(s: &System, source: i64, center: V3, radius: f64) -> Vec<(i64, Option<i64>, Option<u64>, bool, Option<(i64, f64)>)> {
-    if !radius.is_finite() || radius < 0.0 { return Vec::new(); }
+    if !radius.is_finite() || radius < 0.0 || s.force_field_protected(source) { return Vec::new(); }
     let mut victims: Vec<_> = s.balls().filter(|ball| ball.id != source)
-        .filter_map(|ball| s.sample_position(ball.id).filter(|pos| dist(*pos, center) <= radius)
+        .filter_map(|ball| s.sample_position(ball.id).filter(|pos| dist(*pos, center) <= radius && !s.force_field_protected(ball.id))
             .map(|_| (ball.id, ball.char_id, s.combat_membership_generation(ball.id), false, None)))
         .collect();
     victims.sort_unstable_by_key(|entry| entry.0);
@@ -252,7 +252,8 @@ pub(super) async fn start(cx: &Ctx, cycle: &mut Cycle) -> Result<CycleOutcome, C
             if !generation_valid(master, &check) { return None; }
             let source = s.sampled_ball(ship)?;
             if source.mode == MODE_WARP { return None; }
-            Some(frozen.into_iter().filter(|(id, _, membership, _)| s.combat_membership_generation(*id) == *membership).map(|(id, pilot, membership, illegal)| (id, pilot, membership, illegal, None)).collect())
+            Some(frozen.into_iter().filter(|(id, _, membership, _)| s.combat_membership_generation(*id) == *membership
+                && !s.force_field_blocks(ship, *id)).map(|(id, pilot, membership, illegal)| (id, pilot, membership, illegal, None)).collect())
         }).await.flatten() else { return Ok(CycleOutcome::Stop("source lost or in warp")); };
         apply_damage_guarded(&cx.db, &cx.world, cx.system_id, module.type_id, targets, DamageApplication::Fixed(raw),
             Some(DamageGuard::Player(master, generation.clone())), attempt, true).await?;

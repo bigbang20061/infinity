@@ -37,7 +37,8 @@ pub(crate) async fn prepare(ex:&impl Executor,sde:&Arc<Sde>,mut row:SkyhookRow)-
             global:kind==TYPE_SKYHOOK&&sde.space_components.skyhook(kind).is_some_and(|d|d.global),massive:kind==TYPE_SKYHOOK,interactive:false,warp:WarpState::default(),last_ms:now,interpolation_anchor_ms:now,
             effect_stamp:0,cloak:0,cloak_until:0,health:fractions,launcher:0,slim:Vec::new()};
         if kind==TYPE_SKYHOOK {
-            ball.slim=vec![("planetID",Value::Int(row.planet_id)),("skyhook_state",Value::Int(crate::services::skyhooks::components::state(&row))),
+            ball.slim=vec![("planetID",Value::Int(row.planet_id)),("level",Value::Int(1)),
+                ("skyhook_state",Value::Int(crate::services::skyhooks::components::state(&row))),
                 ("reagentSiloItemID",row.silo_id.map(Value::Int).unwrap_or(Value::None)),("component_activate",Value::tuple([Value::Bool(row.active),row.activation_at.map(Value::Int).unwrap_or(Value::None)]))];
         } else {
             ball.slim=vec![("parentID",Value::Int(row.item_id)),("component_skyhookReagentSilo_skyhookID",Value::Int(row.item_id)),
@@ -53,16 +54,50 @@ impl Prepared {
         Ok(())
     }
     pub(crate) fn install(self,actor:&mut System)->Result<(),CallError> {
-        for entity in self.entities {
+        self.publish(actor,None)
+    }
+
+    pub(crate) fn set_law(&mut self,root:LawInputs,silo:Option<LawInputs>) {
+        for (entity,law) in self.entities.iter_mut().zip(std::iter::once(root).chain(silo)) {
+            entity.law=Some(law);
+        }
+    }
+
+    pub(crate) fn publish(self,actor:&mut System,old:Option<infinity_storage::dao::customs::Office>)->Result<(),CallError> {
+        let sde=actor.sde().ok_or_else(invalid)?;
+        let mut additions=Vec::with_capacity(self.entities.len());
+        for mut entity in self.entities {
             let id=entity.ball.id;
-            if actor.contains(id) {continue;}
-            let budget=super::damage::Budget::new(actor.sde().ok_or_else(invalid)?,entity.ball.type_id);
-            actor.skyhooks.damage.insert(id,budget);
-            actor.add_persistent_ship(entity.ball);
-            actor.install_condition(id,entity.condition,entity.fit);
-            let law=entity.law.ok_or_else(invalid)?;
-            let generation=actor.combat_membership_generation(id).ok_or_else(invalid)?;
-            if !actor.bind_cold_law(id,generation,law) {return Err(invalid());}
+            if actor.contains(id) {
+                if actor.skyhook_parent(id)!=Some(self.row.item_id) {return Err(invalid());}
+                continue;
+            }
+            let budget=super::damage::Budget::new(sde,entity.ball.type_id);
+            let law=entity.law.take().ok_or_else(invalid)?;
+            additions.push((entity,budget,law));
+        }
+        // Stage membership before retiring the old root. Nothing can observe
+        // a half-installed pair at an actor boundary, even on a binding error.
+        let mut staged=Vec::with_capacity(additions.len());
+        let install=(|| {
+            for (entity,budget,law) in additions {
+                let id=entity.ball.id;
+                actor.skyhooks.damage.insert(id,budget);
+                actor.add_persistent_ship(entity.ball);
+                staged.push(id);
+                actor.install_condition(id,entity.condition,entity.fit);
+                let generation=actor.combat_membership_generation(id).ok_or_else(invalid)?;
+                if !actor.bind_cold_law(id,generation,law) {return Err(invalid());}
+            }
+            if let Some(row)=old {actor.retire_orbital(row).map_err(db_err)?;}
+            Ok(())
+        })();
+        if let Err(error)=install {
+            for id in staged.into_iter().rev() {
+                actor.remove_ball(id);
+                actor.skyhooks.damage.remove(&id);
+            }
+            return Err(error);
         }
         actor.update_skyhook(self.row);
         Ok(())

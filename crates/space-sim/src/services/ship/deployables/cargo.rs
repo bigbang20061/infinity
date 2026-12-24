@@ -112,6 +112,10 @@ pub(super) async fn spawn_can(
     if can.lifetime_seconds <= 0 { return Err(unknown()); }
     let type_id = i32::try_from(can.type_id).map_err(|_| unknown())?;
     let item_id = creation::positioned(tx, type_id, can.owner_id, system_id, can.position).await.map_err(db_err)?;
+    let faction = if infinity_service::corporation::is_player_corp(can.owner_id) {
+        infinity_social::facwar::organizations::effective_faction_in(tx, can.owner_id).await?
+    } else { infinity_social::facwar::membership::resolve_in(tx, can.owner_id).await?.faction_id };
+    infinity_storage::dao::items::facwar::capture(tx, item_id, faction).await.map_err(db_err)?;
     create_root(tx, item_id, can.deployment_id, KIND_DEPOT_CONTAINER, system_id, born_at, expires_at,
         can.lifetime_seconds, policy_namespace, policy_version, 0).await?;
     Ok(item_id)
@@ -245,6 +249,10 @@ pub(in crate::services::ship) async fn install_root(
         let Ok(mut ball) = crate::space::System::deployable_ball(item_id, type_id, owner_id, corp, position, &lifecycle, &sde) else { return false; };
         ball.alliance_id = alliance;
         ball.health = fractions;
+        if state.kind == KIND_DEPOT_CONTAINER || state.kind == crate::services::ship::space_items::KIND_JETCAN
+            || state.kind == crate::services::ship::space_items::KIND_PHYSICAL {
+            ball.set_war_faction_id(root.war_faction_id);
+        }
         system.add_persistent_ship(ball);
         system.admit_deployable(item_id, deployment_id, epoch, lifecycle, lifecycle, 0.0, anchor_delay_ms, decay_seconds, namespace, version, None);
         system.install_condition(item_id, condition, fit);

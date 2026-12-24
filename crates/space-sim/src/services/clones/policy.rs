@@ -1,6 +1,6 @@
 //! Jump-clone installation and station access policy for clonejumpsvc.py.
 //! Uses effective dogma, station services, standings and character wallet data.
-//! Pirate militia enrollment is not modelled; the Fulcrum is therefore unavailable.
+//! Fulcrum access uses persisted effective militia membership, including organizations.
 
 use std::sync::Arc;
 use marshal::Value;
@@ -19,56 +19,16 @@ const FULCRUM_ZARZAKH: i64 = 60015187;
 
 pub(super) fn service_fee() -> f64 { infinity_config::game().clones.service_fee_isk }
 
-/// Decimal precision used by evestations/standingsrestriction.py.
-const STANDING_SCALE: u128 = 100;
-/// IEEE 754 binary64 fraction width and exponent bias.
-const F64_FRACTION_BITS: u32 = 52;
-const F64_EXPONENT_BIAS: i32 = 1023;
-const F64_EXPONENT_MASK: u64 = 0x7ff;
-
-fn rounded_standing(value: f64) -> f64 {
-    if !value.is_finite() || value == 0.0 { return value; }
-    let bits = value.abs().to_bits();
-    let exponent = ((bits >> F64_FRACTION_BITS) & F64_EXPONENT_MASK) as i32;
-    let fraction = bits & ((1_u64 << F64_FRACTION_BITS) - 1);
-    let (mantissa, power) = if exponent == 0 {
-        (fraction, 1 - F64_EXPONENT_BIAS - F64_FRACTION_BITS as i32)
-    } else {
-        (fraction | (1_u64 << F64_FRACTION_BITS), exponent - F64_EXPONENT_BIAS - F64_FRACTION_BITS as i32)
-    };
-    if power >= 0 { return value; }
-    let shift = (-power) as u32;
-    let scaled = u128::from(mantissa) * STANDING_SCALE;
-    let rounded = if shift >= u128::BITS {
-        0
-    } else {
-        let quotient = scaled >> shift;
-        let remainder = scaled & ((1_u128 << shift) - 1);
-        quotient + u128::from(remainder >= (1_u128 << (shift - 1)))
-    };
-    ((rounded as f64) / STANDING_SCALE as f64).copysign(value)
-}
 
 pub(super) async fn check_station_access_tx(ex: &(impl Executor + ?Sized), sde: &Arc<Sde>, owner: i64, station: i64) -> Result<(), CallError> {
     let station_data = sde.map.station(station).ok_or_else(|| notify_error(messages::JUMP_CLONE_NOT_FOUND))?;
-    if station == FULCRUM_ZARZAKH {
+    if station == FULCRUM_ZARZAKH && !matches!(
+        infinity_social::facwar::membership::resolve_in(ex, owner).await?.faction_id,
+        Some(infinity_core::consts::FACTION_GURISTAS | infinity_core::consts::FACTION_ANGEL_CARTEL)
+    ) {
         return Err(user_error(messages::clones::MSG_NOT_IN_RIGHT_MILITIA_UNABLE_TO_USE_SERVICE, vec![("stationName".into(), Value::tuple([Value::Int(UE_LOCID), Value::Int(station)]))]));
     }
-    let faction = station_data.solar_system_id.and_then(|system| sde.map.system(system)).and_then(|system| system.faction_id);
-    for from in [station_data.owner_id, faction].into_iter().flatten() {
-        if let Some(required) = sde.map.required_station_standing(from, JUMP_CLONE_FACILITY) {
-            let current = infinity_service::standings::standing(ex, owner, from).await?;
-            if !current.is_finite() || !required.is_finite() {
-                return Err(db_err(anyhow::anyhow!("invalid station standing")));
-            }
-            let current = rounded_standing(current);
-            let required = rounded_standing(required);
-            if current < required {
-                return Err(user_error(messages::clones::MSG_STANDINGS_RESTRICTION_GENERIC, vec![("from_id".into(), Value::Int(from)), ("to_id".into(), Value::Int(owner)), ("current_standing".into(), Value::Float(current)), ("required_standing".into(), Value::Float(required))]));
-            }
-        }
-    }
-    Ok(())
+    crate::services::station::standings::check(ex, sde, owner, station_data, JUMP_CLONE_FACILITY, None).await
 }
 
 fn cooldown_ready(now: i64, last: Option<i64>, hours: f64) -> Result<bool, CallError> {

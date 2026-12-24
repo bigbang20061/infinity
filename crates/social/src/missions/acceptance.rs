@@ -1,5 +1,6 @@
 //! Mission acceptance and courier cargo in one managed transaction.
 //! Mirrors agentMgr.DoAction; game.agent_missions, arc state and inventory commit together.
+//! Acceptance freezes persistent and online-session QA provenance with its occurrence.
 use super::{Agent, Mission, Kind, STATE_OFFERED, STATE_ACCEPTED, inventory::MissionInventory, mechanics::MissionEvents};
 use infinity_storage::transaction::TransactionContext;
 use infinity_service::call::{db_err, notify_error, CallError};
@@ -8,7 +9,7 @@ use infinity_sde::Sde;
 use marshal::Value;
 use std::{future::Future, sync::Arc};
 
-pub async fn accept<O, D, DFut>(db: &impl TransactionContext<O>, sde: &Arc<Sde>, me: i64, agent: &Agent, mission: &Mission, dispatch: D) -> Result<(), CallError>
+pub async fn accept<O, D, DFut>(db: &impl TransactionContext<O>, sde: &Arc<Sde>, me: i64, agent: &Agent, mission: &Mission, origin: infinity_service::facts::FactOrigin, dispatch: D) -> Result<(), CallError>
 where O: Default + MissionInventory + MissionEvents,
     D: FnOnce((), O) -> DFut + Send, DFut: Future<Output = Result<(), CallError>> + Send {
     let (agent_id, station, mission_id, arc) = (agent.id, agent.station_id, mission.mission_id, mission.arc_id);
@@ -20,6 +21,9 @@ where O: Default + MissionInventory + MissionEvents,
         Box::pin(async move {
             if infinity_storage::dao::missions::accept_offered(tx, me, agent_id, mission_id, STATE_OFFERED, STATE_ACCEPTED, stamp).await.map_err(db_err)? == 0 {
                 return Err(notify_error(messages::MISSION_DELIVER_TO_STATION_HANGAR));
+            }
+            if origin != infinity_service::facts::FactOrigin::Natural {
+                infinity_storage::dao::missions::taint_acceptance(tx, me, agent_id, mission_id, stamp, origin.as_str()).await.map_err(db_err)?;
             }
             if let Some(arc) = arc {
                 infinity_storage::dao::missions::set_arc_state(tx, me, arc, mission_id, "accepted", Some(stamp)).await.map_err(db_err)?;

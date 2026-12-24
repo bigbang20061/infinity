@@ -371,18 +371,22 @@ For a voided goal, the wire expiry is the earlier of its period end and void tim
 
 ## Ship adaptation
 
-The shipped Lua package claims five exact methods when adaptation content is configured. Replies use descriptor-backed protobuf text, not JSON. Reads do not create a subject. Retained historical user balances remain readable when adaptation content is unavailable.
+The shipped Lua package claims eight exact methods when adaptation content is configured. Replies use descriptor-backed protobuf text, not JSON. Reads do not create a subject. Historical chip-ledger packages remain readable without being reinterpreted as complete node/task policy.
 
 | service | method | status | handler | answer |
 |---|---|---|---|---|
-| shipAdaptionMgr | fetch_tree_data | handled | `crates/space-sim/lua/ship_adaption_mgr.lua` | Published tree identity notification; unknown tree refused |
-| shipAdaptionMgr | fetch_missions | handled | `crates/space-sim/lua/ship_adaption_mgr.lua` | Inactive mission notification |
+| shipAdaptionMgr | fetch_tree_data | handled | `crates/space-sim/lua/ship_adaption_mgr.lua` | Published topology and current node levels; unknown tree refused |
+| shipAdaptionMgr | fetch_missions | handled | `crates/space-sim/lua/ship_adaption_mgr.lua` | Durable mission statuses and optional active mission |
 | shipAdaptionMgr | fetch_user_data | handled | `crates/space-sim/lua/ship_adaption_mgr.lua` | Identity and zero-filled known chip balances |
 | shipAdaptionMgr | InjectChips | handled | `crates/space-sim/lua/ship_adaption_mgr.lua` | Consume an eligible physical injector and credit its attribute-defined virtual currency |
 | shipAdaptionMgr | call_chip_exchange | handled | `crates/space-sim/lua/ship_adaption_mgr.lua` | Debit quoted chips and credit LP |
-| shipAdaptionMgr | call_finish_node_mission, call_assign_mission, call_unlock_node | fixed | `crates/space-sim/src/services/ship_adaption/` | Unsupported, no effect |
+| shipAdaptionMgr | call_unlock_node | handled | `crates/space-sim/src/services/ship_adaption/` | Atomic docked material purchase or completed-mission claim; publishes hull-scoped passive sources |
+| shipAdaptionMgr | call_assign_mission | handled | `crates/space-sim/src/services/ship_adaption/` | Switch the single active task while preserving other task progress |
+| shipAdaptionMgr | call_finish_node_mission | handled | `crates/space-sim/src/services/ship_adaption/` | Complete the designated task only when both session and stored account have QA; no node grant |
 
-Successful writes return `None`; injection sends `OnItemChange` then `OnUserResponsed`, exchange sends `OnLPChange`, `OnUserResponsed`, then `OnChipExchangeSuccessed`. Balances, including exhausted zero rows, survive restart. Client source exposes an ordinary injector menu; the normal exchange-window entry is unproved, and write-side client cache refresh is not guaranteed. The matching build has no injector or positive acquisition path here for small, medium and large currencies; pre-existing quoted balances remain readable and exchangeable. Node, task and effect gameplay is not implemented; there is no ISK, skill, SP or bonus grant.
+Successful writes return `None`. Injection sends `OnItemChange` then `OnUserResponsed`; exchange sends `OnLPChange`, `OnUserResponsed`, then `OnChipExchangeSuccessed`. Material and mission-claim deltas put the changed node first in `OnTreeResponsed` and pair it with `OnUserResponsed`. Assignment pairs `OnMissionResponsed` with `OnActiveMissionChanged`; `OnMissionProgressAdded` carries the added amount and new total. Notification payloads describe committed state.
+
+Mission source-hull predicates control progress independently of passive-effect target hulls. Privileged completion does not replace another active task; ordinary unlock remains necessary. No training/SP or fitting prerequisite is granted. See [limitations](limitations.md) for native build 3653293 node 632, chip acquisition, historical packages and unverified graphical-client boundaries.
 
 ## World task and event catalogue
 
@@ -541,7 +545,7 @@ and retain NPC corporation IDs; militia membership is not inferred.
 
 Character biographies persist once and feed all three public description readers. The client's 2500 UTF-16 code-unit rich-text limit includes tags; over-limit input is refused, not truncated, and an empty value clears the biography. Notebook ownership is always the selected character. Labels are returned in note-ID order, repeated setting labels support independent chunks, two-argument edits preserve the body, and an explicit empty third argument clears it. Reads return the client's single-element note list; missing or foreign reads/edits are refused, and removal affects only the one owner-scoped note ID.
 
-Character rename requires the enabled configuration and a persisted GM-granted chance. Name validation and collision handling share creation rules; a collision does not consume a chance. Successful commits refresh the live profile and publish owner-cache/chance notifications. Rename and recustomization cards remain outside this grant mechanism.
+Character rename requires the enabled configuration and either a persisted GM-granted chance through `charMgr.Rename` or a reachable, owned rename card through `userSvc.ActivateRenameCard(itemID, newName)`. Both use the shared name policy, collision handling and post-commit live-profile/chat refresh. Card consumption and renaming commit together without reducing GM chances; item-backed renames publish `OnRenameChanceByItemChanged`, owner-cache updates and the real inventory change. Cards must be unreserved and accessible in the current station's personal hangar or the active ship's cargo in space. `ActivateCharacterReSculpt(itemID)` accepts ordinary and bound resculpt tokens, consumes one and grants the existing persistent full-editor state in one transaction; an already pending appearance permission is refused without consuming a token. Invalid, foreign, locked or unreachable items and rejected names leave cards unchanged.
 
 Gender and bloodline changes require account ownership, a nondeleted character, matching selected identity when in game and the exact paperdoll permission. Bloodlines must match the existing race. Before changing bloodline, a missing stored training-base snapshot is frozen from the old base attributes in the same transaction, without consuming respecs or changing respec dates. Full appearance storage checks affected rows and consumes resculpt permission only on success; the legacy bloodline completion consumes full-recustomization permission. Selection and GetPaperdollState read the same stored state.
 
@@ -554,27 +558,28 @@ report encoder preserves complete historical kill, alliance and war snapshots.
 
 | service | method | status | handler file |
 |---|---|---|---|
-| planetMgr | GetPlanetsForChar | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GetMyLaunchesDetails | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GetFullNetworkForOwner | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GetCommandPinsForPlanet | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GetExtractorsForPlanet | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GetPlanetInfo | handled | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GetPlanetResourceInfo | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GetResourceData | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | UserAbandonPlanet | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | UserUpdateNetwork | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GMGetLocalDistributionReport | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | UserLaunchCommodities | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | UserTransferCommodities | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GetProgramResultInfo | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GMForceInstallProgram | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GMConvertCommandCenter | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GMAddCommodity | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GMGetSynchedServerState | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GMRunDepletionSim | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GMGetCompleteResource | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
-| planetMgr | GMCreateNuggetLayer | fixed | `crates/space-sim/src/services/planet_mgr.rs` |
+| planetMgr | GetPlanetsForChar | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GetMyLaunchesDetails | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | DeleteLaunch | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GetFullNetworkForOwner | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GetCommandPinsForPlanet | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GetExtractorsForPlanet | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GetPlanetInfo | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GetPlanetResourceInfo | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GetResourceData | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | UserAbandonPlanet | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | UserUpdateNetwork | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GMGetLocalDistributionReport | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | UserLaunchCommodities | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | UserTransferCommodities | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GetProgramResultInfo | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GMForceInstallProgram | policy refusal | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GMConvertCommandCenter | policy refusal | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GMAddCommodity | policy refusal | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GMGetSynchedServerState | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GMRunDepletionSim | policy refusal | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GMGetCompleteResource | handled | `crates/space-sim/src/services/planetary/` |
+| planetMgr | GMCreateNuggetLayer | policy refusal | `crates/space-sim/src/services/planetary/` |
 
 Planet metadata is loaded from the SDE. Colony and resource reads return empty compatibility values, not simulated colonies or fabricated resources; gameplay actions are refused. Planetary gameplay remains unsupported.
 
@@ -621,6 +626,30 @@ The command-node campaign starts with four real nodes in legal source-constellat
 
 The two development calls require an authenticated character, no binding and no keyword arguments. The single-system call accepts one positive integer identifying a static-data solar system and returns all three attribute-keyed point and trend records even when zero; strategic points are claim-age seconds. The all-system call accepts no arguments and returns candidates with positive points or trend baselines, or a live claim, in ascending system order; inactive systems are omitted. Its records contain military and industrial points and fractional claim-age days. Index notices are sent on level or trend changes; point details otherwise follow the client's 120-second memoize. An unavailable policy or invalid request fails rather than returning fabricated zeroes.
 
+### Customs offices and gantries
+
+| service | method | status | result |
+|---|---|---|---|
+| invInventory | ImportExportWithPlanet | handled; bound customs office or active skyhook | `(pinID, imports, exports, quotedTaxRate)` returns `None`; imports map orbital item IDs to quantities, exports map commodity type IDs to quantities |
+| planetOrbitalRegistryBroker | GetTaxRate | handled; customs | Combined tax fraction for this character or `None` if unavailable; InterBus charges `0.17` |
+| planetOrbitalRegistryBroker | GetSettingsInfo | handled; POCO | `(hour, taxKeyVal, standing, allowAlliance, allowStandings, None)`; no take ACL |
+| planetOrbitalRegistryBroker | UpdateSettings | handled; POCO | Owner corporation Station Manager only; seven nullable rates from 0 to 1, no ACL; returns `None` |
+| ship | Drop, Scoop | handled; gantry | Corporation deployment and recovery of a free gantry |
+| posMgr | AnchorOrbital, UnanchorOrbital, OnlineOrbital | handled; gantry | Start anchoring, unanchoring or upgrade respectively; `None` does not mean the timer has finished |
+
+`ImportExportWithPlanet` uses the caller's committed launchpad on the bound
+orbital's planet in the current system. The quote is a fraction, not an ISK
+amount. A difference greater than `1e-9` raises `TaxChanged`; denied tax
+access raises `PortStandingCheckFail`. Neither moves goods or charges ISK.
+Settlement rounds each direction and recipient separately to cents. The NPC
+share leaves circulation. A gantry's shared material bay (flag 151) is not
+an exchange endpoint. Upgrading changes type 3962 to 2233 on the same item.
+
+An active skyhook charges only corporation tax. Each pilot has a separate
+35,000 m³ bay. Transfers to or from a ship require a surface distance below
+2,500 m; planetary transfers do not. Losing tax access prevents deposits and
+planetary transfers, but not retrieval of existing personal cargo.
+
 ### Skyhook legacy adapters
 
 `crates/space-sim/lua/skyhooks_rpc.lua` claims the domain-specific calls below
@@ -644,13 +673,12 @@ state. Mutations do not receive that bypass.
 | posMgr | AnchorOrbital, UnanchorOrbital | handled; Lua claim | Shared deployment capability checks; unsupported unanchoring is refused |
 | beyonce | CmdTransferCorpAssetOwnership | handled; Rust dispatcher | Skyhooks use their independent ownership transaction; Hubs retain their existing lifecycle |
 | beyonce | CallComponentFromClient | handled; Rust dispatcher | Matching `orbitalSkyhook.IsCharacterAuthorised`, secure-only integer `ExtractReagentsToShip`, and Silo `linkWithShip.InitiateLink`/GM-only `InitiateLinkQuick` |
-| invInventory | ImportExportWithPlanet | handled refusal | PI commodity transfers are unavailable; no item or wallet operation is attempted |
 
 Generic inventory reads and mutations do not grant custody of a deployed
 skyhook or Silo. Secure stock uses the dedicated extraction operation; surplus
 is available only through the theft result's ordinary loot container. The tax
 KeyVal contains corporation, alliance and all five standing bands. These
-adapters do not implement planetary colony production or PI imports/exports.
+adapters do not handle PI transfers; use the bound customs inventory above.
 
 ### Sovereignty resource gateway
 
@@ -748,7 +776,7 @@ not durable replay: queries recover committed state after reconnect or restart.
 
 | service | method | status | handler file |
 |---|---|---|---|
-| structureSettings | CharacterGetServices | fixed | `crates/space-sim/src/services/fixed.rs` |
+| structureSettings | CharacterGetServices | handled | `crates/space-sim/src/services/structures/` |
 | structureGuests | GetGuests | fixed | `crates/space-sim/src/services/fixed.rs` |
 | structureHangarViewMgr | GetMyHangarViewState | fixed | `crates/space-sim/src/services/fixed.rs` |
 
@@ -796,7 +824,7 @@ consume the limit. The service adds no name cache, dynamic schema or timer.
 | map | GetIndustryJobsOverLast24Hours | handled | `crates/space-sim/src/services/map/map.rs` |
 | map | GetInsurgencySystem | fixed | `crates/space-sim/src/services/fixed.rs` |
 | map | GetAllRoamingWeatherSystems | fixed | `crates/space-sim/src/services/fixed.rs` |
-| map | GetTriglavianMinorVictorySystems | fixed | `crates/space-sim/src/services/fixed.rs` |
+| map | GetTriglavianMinorVictorySystems | handled: resident 28-system Devana pool | `crates/space-sim/src/services/map/map.rs` |
 | map | GetEdencomMinorVictorySystems | fixed | `crates/space-sim/src/services/fixed.rs` |
 | map | GetEdencomFortressSystems | fixed | `crates/space-sim/src/services/fixed.rs` |
 | insurgencySolarsystem | GetAllVisibleCampaigns | fixed | `crates/space-sim/src/services/fixed.rs` |
@@ -811,15 +839,18 @@ One FILETIME sample bounds an inclusive `[now - 24 hours, now]` window. One DAO 
 
 | service | method | status | handler file |
 |---|---|---|---|
-| fwWarzoneSolarsystem | GetHQSystemIDs | handled | `crates/space-sim/src/services/station/fw_warzone_solarsystem.rs` |
-| fwVictoryPointMgr | GetLocalVictoryPointState, GetAllVictoryPointStates | fixed | `crates/space-sim/src/services/fw_victory_point_mgr.rs` |
-| fwCharacterEnlistmentMgr | CreateMyDirectEnlistment, RemoveMyDirectEnlistment | fixed | `crates/space-sim/src/services/agency/fw_character_enlistment_mgr.rs` |
-| map | GetFacWarZoneInfo | fixed | `crates/space-sim/src/services/fixed.rs` |
-| facWarMgr | GetStats_TopAndAllKillsAndVPs, GetStats_Character, GetStats_Corp, GetStats_Alliance | fixed | `crates/space-sim/src/services/fixed.rs` |
+| fwWarzoneSolarsystem | GetHQSystemIDs, GetAllWarzones, GetLocalOccupationState, GetAllWarzonesOccupationStates, GetAllWarzonesOccupationStatesUncached | handled | `crates/space-sim/src/services/station/fw_warzone_solarsystem.rs` |
+| fwVictoryPointMgr | GetLocalVictoryPointState, GetAllVictoryPointStates | handled | `crates/space-sim/src/services/fw_victory_point_mgr.rs` |
+| fwCharacterEnlistmentMgr | CreateMyDirectEnlistment, RemoveMyDirectEnlistment, GetMyEnlistment, GetMyDirectEnlistmentCooldownTimestamp | handled | `crates/space-sim/src/services/facwar/enlistment.rs` |
+| map | GetFacWarZoneInfo | handled | `crates/space-sim/src/services/station/map.rs` |
+| facWarMgr | JoinFactionAsCorporation, LeaveFactionAsCorporation, WithdrawJoinFactionAsCorporation, WithdrawLeaveFactionAsCorporation, JoinFactionAsAlliance, LeaveFactionAsAlliance, WithdrawJoinFactionAsAlliance, WithdrawLeaveFactionAsAlliance | handled | `crates/space-sim/src/services/facwar/fac_war_mgr.rs` |
+| facWarMgr | GetCorpFactionalWarStatus, GetCorporationWarFactionID, GetAllianceWarFactionID, GetFactionMilitiaCorporation, GetFactionCorporations, GetCharacterEnrolledFaction | handled | `crates/space-sim/src/services/facwar/fac_war_mgr.rs` |
+| facWarMgr | GetMyCharacterRankOverview, GetMyCharacterRankInfo, GetCharacterRankInfo, CheckForRankChange, GetStats_TopAndAllKillsAndVPs, GetStats_Character, GetStats_Corp, GetStats_Alliance, GetSolarSystemLPs | handled | `crates/space-sim/src/services/facwar/fac_war_mgr.rs` |
+| facWarMgr | JoinFactionAsCharacter, DonateLPsToSolarSystem | fixed | `crates/space-sim/src/services/facwar/fac_war_mgr.rs` |
 | shipCasterLandingPadMgr | GetFactionLandingPads, GetAllLandingPads | fixed | `crates/space-sim/src/services/fixed.rs` |
 | shipCasterLauncherMgr | GetFactionsWithShipcaster | fixed | `crates/space-sim/src/services/fixed.rs` |
 
-Direct enlistment and leaving return explicit unavailable errors; corporation whitelist operations remain available. As server policy, headquarters locations use each warfare faction's static-data home system, not official warzone HQ data. Victory-point reads return compatibility empty states, shipcaster lists are empty, and the closed warzone has zero points with a nonzero maximum. These compatibility answers and refusals do not implement faction warfare: occupation, rewards and shipcaster travel are not implemented.
+Direct enlistment and organization transitions use persisted membership and committed notifications. Occupation and victory-point reads return native state objects from saved authority; zone points and upgrade levels use that same snapshot. Headquarters use each faction's static home system as server display policy. Participating-corporation lists contain effectively enlisted player corporations and the faction's native militia corporation. Legacy NPC employment, donations, complexes, rewards and shipcaster travel remain unavailable. Protocol decoding does not establish graphical-client acceptance.
 
 ## Surveys and PVP filaments
 
@@ -845,33 +876,36 @@ Surveys and PVP events are closed, without reward grants, event persistence or q
 | voidSpaceMgr | VoidSpacePlayerJump | unavailable | `crates/space-sim/src/services/fixed.rs` |
 | solarsystemInterferenceMgr | GetLocalInterferenceState, GetAllInterferenceBands | fixed closed display | `crates/space-sim/src/services/fixed.rs` |
 | starterShipcasterTravelMgr | CanCharacterJump | unavailable | `crates/space-sim/src/services/fixed.rs` |
-| randomJumpMgr | ActivateRandomJumpFilament | unavailable | `crates/space-sim/src/services/fixed.rs` |
+| randomJumpMgr | ActivateRandomJumpFilament | handled: atomic deployment, returns none | `crates/space-sim/src/services/random_jump/mod.rs` |
+| beyonce | CallComponentFromClient (filamentSpoolup, JumpThroughRandomFilamentGate) | handled: owner activates ready trace for group travel | `crates/space-sim/src/services/ship/beyonce.rs` |
 | amplificationMatrixSolarsystemMgr | FetchMatrixPacked | empty packed notification | `crates/space-sim/src/services/amplification_matrix.rs` |
 | amplificationMatrixSolarsystemMgr | ActiveSkill, InactiveSkill, SyncMatrixDbuff, TransferCash | unavailable | `crates/space-sim/src/services/amplification_matrix.rs` |
 
 The interference reply is a display-only quiescent state, not travel authorization. Matrix fetch reports two empty slots only to the requester; no matrix activation or deposit is performed.
 
+Filament deployment and trace travel are separate calls. Business refusals use `RandomJumpError` with an `errors` list of `(code, args_tuple)` entries; tuples preserve the original controller's hashing contract. Expired inventory uses `CantConsumeExpiredJumpFilament` with `filamentType` and the typed `expiryDate` tuple. The Triglavian minor-victory query shares the resident Devana pool; EDENCOM query behavior is unchanged.
+
 ## Encounter Surveillance System
 
 | service | method | status | handler file |
 |---|---|---|---|
-| dynamicResourceCacheMgr | GetDBSMapData | fixed | `crates/space-sim/src/services/fixed.rs` |
-| dynamicResourceCacheMgr | GetESSAgencyData | fixed | `crates/space-sim/src/services/fixed.rs` |
-| dynamicResourceCacheMgr | GetESSReserveBankKeys | fixed | `crates/space-sim/src/services/fixed.rs` |
-| dynamicResourceCacheMgr | GetESSSystemDetails | fixed | `crates/space-sim/src/services/fixed.rs` |
-| dynamicResourceCacheMgr | GetDynamicResourceSettings | fixed | `crates/space-sim/src/services/fixed.rs` |
-| essMgr | GetDataForClientSolarSystem | fixed | `crates/space-sim/src/services/fixed.rs` |
-| essMgr | GetMainBankTheftsForClientSolarSystem | fixed | `crates/space-sim/src/services/fixed.rs` |
-| essMgr | GetReserveBankTheftsForClientSolarSystem | fixed | `crates/space-sim/src/services/fixed.rs` |
-| essMgr | IsClientLinkedToReserveBank | fixed | `crates/space-sim/src/services/fixed.rs` |
+| dynamicResourceCacheMgr | GetDBSMapData | handled | `crates/space-sim/src/services/ess/dynamic_resource_cache_mgr.rs` |
+| dynamicResourceCacheMgr | GetESSAgencyData | handled | `crates/space-sim/src/services/ess/dynamic_resource_cache_mgr.rs` |
+| dynamicResourceCacheMgr | GetESSReserveBankKeys | handled | `crates/space-sim/src/services/ess/dynamic_resource_cache_mgr.rs` |
+| dynamicResourceCacheMgr | GetESSSystemDetails | handled | `crates/space-sim/src/services/ess/dynamic_resource_cache_mgr.rs` |
+| dynamicResourceCacheMgr | GetDynamicResourceSettings | handled | `crates/space-sim/src/services/ess/dynamic_resource_cache_mgr.rs` |
+| essMgr | GetDataForClientSolarSystem | handled | `crates/space-sim/src/services/ess/ess_mgr.rs` |
+| essMgr | GetMainBankTheftsForClientSolarSystem | handled | `crates/space-sim/src/services/ess/ess_mgr.rs` |
+| essMgr | GetReserveBankTheftsForClientSolarSystem | handled | `crates/space-sim/src/services/ess/ess_mgr.rs` |
+| essMgr | IsClientLinkedToReserveBank | handled | `crates/space-sim/src/services/ess/ess_mgr.rs` |
 | essMgr | AttemptLinkToMainBank | fixed | `crates/space-sim/src/services/fixed.rs` |
 | essMgr | AttemptLinkToReserveBank | fixed | `crates/space-sim/src/services/fixed.rs` |
 | essMgr | RequestMainBankUnlink | fixed | `crates/space-sim/src/services/fixed.rs` |
 | essMgr | RequestReserveBankUnlink | fixed | `crates/space-sim/src/services/fixed.rs` |
 | essMgr | RequestUnlockReserveBank | fixed | `crates/space-sim/src/services/fixed.rs` |
-| dynamicBountyMgr | GetOutputForClientSolarSystem | fixed | `crates/space-sim/src/services/fixed.rs` |
+| dynamicBountyMgr | GetOutputForClientSolarSystem | handled | `crates/space-sim/src/services/ess/dynamic_bounty_mgr.rs` |
 
-ESS (closed; full ESS is future game content) provides empty agency and map data, keys and histories, inactive system details, and refused link and unlock operations without changes. Settings are inert server policy rather than official gameplay values: durations and divisors are positive, while allocation and payout are zero. No banks, links, payouts, notifications or persistent ESS state are implemented. Dynamic bounty output remains inactive.
+ESS reads expose initialized persistent balances, output and cycle state. Settings contain the 17 client-consumed keys, including `equilibriumValue`; `mainBankLink` is an empty dictionary when unlinked. Bank data includes `lastAutopayment` and `nextScheduledAutopayment`, but intentionally reports `essID=None` without `beaconID`. Non-ESS systems return no ledger, no reserve keys and inactive dynamic output. `OnSystemESSDataChanged(systemID,data)` and `OnSystemDynamicBountyStateChanged(systemID,rate)` are emitted after commit. The five physical-write methods still refuse without asset or session effects. Policy details are in [configuration](configuration.md#encounter-surveillance-system-policy); protocol decoding and graphical-client acceptance are separate verification boundaries.
 
 ## Fighters and positional actions
 
@@ -925,14 +959,20 @@ Extraction reads return an absent extraction and event, an empty list, or an emp
 
 | service | method | status | handler file |
 |---|---|---|---|
-| posMgr | GetControlTowers | fixed | `crates/space-sim/src/services/fixed.rs` |
-| posMgr | GetTowerSentrySettings | fixed refusal | `crates/space-sim/src/services/fixed.rs` |
-| posMgr | GetTowerNotificationSettings | fixed refusal | `crates/space-sim/src/services/fixed.rs` |
-| posMgr | GetStarbasePermissions | fixed refusal | `crates/space-sim/src/services/fixed.rs` |
-| posMgr | GetMoonForTower | fixed refusal | `crates/space-sim/src/services/fixed.rs` |
-| posMgr | GetConsumptionFactor | fixed refusal | `crates/space-sim/src/services/fixed.rs` |
+| posMgr | GetControlTowers | handled | List of `(typeID, itemID, solarSystemID)` tuples |
+| posMgr | GetTowerSentrySettings | handled | `crates/space-sim/src/services/starbases/` |
+| posMgr | GetTowerNotificationSettings | handled | `crates/space-sim/src/services/starbases/` |
+| posMgr | GetStarbasePermissions | handled | Deployment flags and one usage row per anchored facility, including offline facilities |
+| posMgr | SetStarbasePermissions | handled | Deployment flags and complete current usage table; stale facility sets refused |
+| posMgr | SetTowerPassword | handled | Tower ID and password, optionally followed by both corporation and alliance switches |
+| posMgr | SetTowerSentrySettings | handled | Tower ID, two thresholds and three switches |
+| posMgr | SetTowerNotifications | handled | Tower ID and two notification preferences |
+| posMgr | AnchorStructure | handled | Structure ID and `(0, 0, 0)` placement request |
+| dogmaIM | Activate, Deactivate | handled | Effect 901 for online/offline; activate 1023 to unanchor |
+| posMgr | GetMoonForTower | handled | `crates/space-sim/src/services/starbases/` |
+| posMgr | GetConsumptionFactor | handled | `crates/space-sim/src/services/starbases/` |
 
-The tower list is empty. Tower-specific settings, permissions, moon and fuel factor requests return a readable refusal; no tower state is created. The starbase window and its conditional tabs have not been exercised with a real client.
+Tower configuration requires the owning corporation's Starbase Config role or Director. Facility permissions distinguish `viewput`, `viewputtake` and `use`; neither a public harmonic nor a password grants inventory permissions. The tower's `forceFieldID` identifies a separate type 16103 field. During reinforcement (`posState=3`), `posTimestamp` is the end time in FILETIME, not the start; `posDelayTime` is the duration in milliseconds.
 
 ## Fleets
 
@@ -965,7 +1005,7 @@ Fleet location queries include online, visible fleet members in the caller's cur
 |---|---|---|---|
 | ship | Undock | handled | `crates/space-sim/src/services/ship/ship.rs` |
 | ship | Board | handled | `crates/space-sim/src/services/ship/boarding.rs` |
-| ship | StoreVessel | handled | `crates/space-sim/src/services/ship/stored.rs` |
+| ship | StoreVessel | handled | `crates/space-sim/src/services/ship/stored.rs`; an array swap checks the incoming ship independently of the previous ship’s field password |
 | ship | BoardStoredShip | handled | `crates/space-sim/src/services/ship/stored.rs` |
 | ship | LaunchFromContainer | handled | `crates/space-sim/src/services/ship/stored.rs` |
 | ship | Eject | handled | `crates/space-sim/src/services/ship/eject.rs` |
@@ -974,11 +1014,13 @@ Fleet location queries include online, visible fleet members in the caller's cur
 | ship | SelfDestruct, AbortSelfDestruct | handled | `crates/space-sim/src/services/ship/self_destruct.rs`; one current in-space ship ID, actor-owned 120-second countdown, ordinary loss settlement |
 | shipStanceMgr | SetShipStance | handled | `crates/space-sim/src/services/ship_stance_mgr.rs` |
 | dogmaIM | CreateNewbieShip, CreateNewbieBonusItems | handled | `crates/space-sim/src/services/fitting/newbie.rs` |
-| ship | CheckEnoughSubSystemToUndock | fixed | `crates/space-sim/src/services/ship/ship.rs` |
+| ship | CheckEnoughSubSystemToUndock | handled | `crates/space-sim/src/services/fitting/subsystems.rs` |
 | ship | GetDirtTimestamp, ResetDirtTimestamp | handled | `crates/space-sim/src/services/ship/cleaning.rs` |
 | shipKillCounter | GetItemKillCountPlayer | handled | `crates/space-sim/src/services/ship/ship_kill_counter.rs` |
-| ship | LeaveShip, SetShipPassword | refused | `crates/space-sim/src/services/ship/ship.rs` |
-| dogmaIM | AddTargetOBO, RemoveTargetOBO | refused | `crates/space-sim/src/services/dogma/dogma_im.rs` |
+| ship | LeaveShip | refused | `crates/space-sim/src/services/ship/ship.rs` |
+| ship | SetShipPassword | handled | Bound in-space call with one text argument and no keywords; `None` on completion, not proof of admission. `crates/space-sim/src/services/starbases/field.rs` |
+| posMgr | AssumeStructureControl, RelinquishStructureControl | handled for eligible starbase batteries | `crates/space-sim/src/services/starbases/` |
+| dogmaIM | AddTargetOBO, RemoveTargetOBO | one target per controlled battery; changes sent to its operator through `OnTargetOBO` | `crates/space-sim/src/services/dogma/dogma_im.rs` |
 | dogmaIM | Activate (anchorDrop, anchorLift) | handled | `crates/space-sim/src/services/ship/deployables/operations.rs` |
 | ship | Drop, Scoop, ScoopToFleetHangar | handled | `crates/space-sim/src/services/ship/deployables/` |
 | ship | GetShipFittingInfo | handled | `crates/space-sim/src/services/ship/ship.rs` |
@@ -1244,8 +1286,8 @@ Each character has an independent skill queue. The training window receives an e
 | subscriptionMgr | KickAlphaUsersOnTheSameComputer | out-of-scope | no handler | unhandled |
 | userSvc | InvalidateMultiCharacterTrainingCache | fixed | `crates/space-sim/src/services/fixed.rs` | None acknowledgement |
 | userSvc | GetSessionPlaytimeMinutes | out-of-scope | no handler | unhandled |
-| userSvc | ActivateRenameCard | fixed | `crates/space-sim/src/services/fixed.rs` | CustomNotify refusal |
-| userSvc | ActivateCharacterReSculpt | fixed | `crates/space-sim/src/services/fixed.rs` | CustomNotify refusal |
+| userSvc | ActivateRenameCard | handled | `crates/space-sim/src/services/character/cards.rs` | atomic item-backed rename, None acknowledgement |
+| userSvc | ActivateCharacterReSculpt | handled | `crates/space-sim/src/services/character/cards.rs` | atomic token consumption and persistent full-editor permission, None acknowledgement |
 | userSvc | ReverseRedeem | out-of-scope | `crates/space-sim/src/services/fixed.rs` | CustomNotify refusal |
 | userSvc | ReportISKSpammer | out-of-scope | `crates/space-sim/src/services/fixed.rs` | CustomNotify refusal |
 | userSvc | CastUpvote | out-of-scope | `crates/space-sim/src/services/fixed.rs` | CustomNotify refusal |
@@ -1384,23 +1426,24 @@ and the unsupported multi-login, industry-tax and high-level-agent policies.
 
 | service | method | status | handler file |
 |---|---|---|---|
-| structureDirectory | GetMyCharacterStructures | fixed | `crates/space-sim/src/services/structure_directory.rs` |
-| structureDirectory | GetMyCorporationStructures | fixed | `crates/space-sim/src/services/structure_directory.rs` |
-| structureDirectory | GetStructureMapData | fixed | `crates/space-sim/src/services/structure_directory.rs` |
-| structureDirectory | GetMyDockableStructures | fixed | `crates/space-sim/src/services/structure_directory.rs` |
-| structureDirectory | GetSolarSystemsWithBeacons | fixed | `crates/space-sim/src/services/structure_directory.rs` |
-| structureDirectory | GetNearbyJumpBridges | fixed | `crates/space-sim/src/services/structure_directory.rs` |
-| structureDirectory | GetJumpBridgesWithMyAccess | fixed | `crates/space-sim/src/services/structure_directory.rs` |
-| structureDirectory | GetStructureDescription | fixed | `crates/space-sim/src/services/structure_directory.rs` |
-| structureDirectory | SetStructureDescription | fixed | `crates/space-sim/src/services/structure_directory.rs` |
-| structureSettings | CharacterHasSetting | fixed | `crates/space-sim/src/services/fixed.rs` |
-| structureSettings | CharacterHasService | fixed | `crates/space-sim/src/services/fixed.rs` |
-| structureSettings | CharacterGetService | fixed | `crates/space-sim/src/services/fixed.rs` |
-| structureSettings | CharacterCheckService | fixed | `crates/space-sim/src/services/fixed.rs` |
-| structureDeployment | RenameStructure | fixed | `crates/space-sim/src/services/fixed.rs` |
-| structureDeployment | Unanchor | fixed | `crates/space-sim/src/services/fixed.rs` |
-| structureDeployment | CancelUnanchor | fixed | `crates/space-sim/src/services/fixed.rs` |
-| structureDeployment | Anchor | fixed | `crates/space-sim/src/services/fixed.rs` |
+| structureDirectory | GetMyCharacterStructures | handled | `crates/space-sim/src/services/structure_directory.rs` |
+| structureDirectory | GetMyCorporationStructures | handled | `crates/space-sim/src/services/structure_directory.rs` |
+| structureDirectory | GetStructureMapData | handled | `crates/space-sim/src/services/structure_directory.rs` |
+| structureDirectory | GetMyDockableStructures | handled | `crates/space-sim/src/services/structure_directory.rs` |
+| structureDirectory | GetSolarSystemsWithBeacons | handled | `crates/space-sim/src/services/structure_directory.rs` |
+| structureDirectory | GetNearbyJumpBridges | handled | `crates/space-sim/src/services/structure_directory.rs` |
+| structureDirectory | GetJumpBridgesWithMyAccess | handled | `crates/space-sim/src/services/structure_directory.rs` |
+| structureDirectory | GetStructureDescription | handled | `crates/space-sim/src/services/structure_directory.rs` |
+| structureDirectory | SetStructureDescription | handled | `crates/space-sim/src/services/structure_directory.rs` |
+| structureDeployment | RenameStructure | handled | `crates/space-sim/src/services/structures/deployment/` |
+| structureDeployment | Unanchor | handled | `crates/space-sim/src/services/structures/deployment/` |
+| structureDeployment | CancelUnanchor | handled | `crates/space-sim/src/services/structures/deployment/` |
+| structureDeployment | Anchor | handled | `crates/space-sim/src/services/structures/deployment/` |
+| structureDirectory | GetStructureInfo, CheckMyDockingAccessToStructures | handled | Visibility does not imply docking access. |
+| structureSettings | CharacterHasSetting | handled | `crates/space-sim/src/services/structures/` |
+| structureSettings | CharacterHasService | handled | `crates/space-sim/src/services/structures/` |
+| structureSettings | CharacterGetService | handled | `crates/space-sim/src/services/structures/` |
+| structureSettings | CharacterCheckService | handled | `crates/space-sim/src/services/structures/` |
 | structureDeliveries | Deliver | fixed | `crates/space-sim/src/services/fixed.rs` |
 | structureControl | TakeControl | fixed | `crates/space-sim/src/services/fixed.rs` |
 | structureControl | ReleaseControl | fixed | `crates/space-sim/src/services/fixed.rs` |
@@ -1419,8 +1462,10 @@ and the unsupported multi-login, industry-tax and high-level-agent policies.
 | structureAssetSafety | GetWrapNames | fixed | `crates/space-sim/src/services/fixed.rs` |
 | structureCynoBeaconMgr | CmdBridgeToStructureBeacon | fixed | `crates/space-sim/src/services/fixed.rs` |
 | structureCynoBeaconMgr | CmdGroupJumpToStructureBeacon | fixed | `crates/space-sim/src/services/fixed.rs` |
-| structureProfiles | GetProfiles | fixed | `crates/space-sim/src/services/fixed.rs` |
-| structureProfiles | CreateProfile | fixed | `crates/space-sim/src/services/fixed.rs` |
+| structureProfiles | GetProfiles | handled | `crates/space-sim/src/services/structures/` |
+| structureProfiles | CreateProfile | handled | `crates/space-sim/src/services/structures/` |
+| structureProfiles | DuplicateProfile, DeleteProfile, SetDefaultProfile, SaveProfileSettings, ChangeProfiles | handled | Corporation management rights required. Assignment requires an existing structure. |
+| corpRegistry | GetStructureReinforceDefault, SetStructureReinforceDefault, DoesMyCorpAcceptStructures, RegisterNewAcceptStructureSettings | handled | Defaults affect new bindings only. |
 
 Player structures are unavailable. Directory and profile reads expose empty compatibility state; deployment, asset movement, control, docking and structure travel are explicitly refused. The market's multi-buy window lists only NPC stations.
 
@@ -1438,7 +1483,7 @@ Player structures are unavailable. Directory and profile reads expose empty comp
 | jumpCloneSvc | DestroyInstalledClone | handled | `crates/space-sim/src/services/clones/jump_clone_svc.rs` |
 | jumpCloneSvc | SetJumpCloneName | handled | `crates/space-sim/src/services/clones/jump_clone_svc.rs` |
 | jumpCloneSvc | ResetLastCloneJumpTime | handled | `crates/space-sim/src/services/clones/jump_clone_svc.rs` |
-| jumpCloneSvc | GetShipCloneState | fixed | `crates/space-sim/src/services/clones/jump_clone_svc.rs` |
+| jumpCloneSvc | GetShipCloneState | handled | `crates/space-sim/src/services/clones/jump_clone_svc.rs` |
 | jumpCloneSvc | GetNumClonesInPilotsStructure | fixed | `crates/space-sim/src/services/clones/jump_clone_svc.rs` |
 | jumpCloneSvc | InstallCloneInStructure | fixed | `crates/space-sim/src/services/clones/jump_clone_svc.rs` |
 
@@ -1631,7 +1676,7 @@ Erasure consumes one clearing item, preserves the target's identity, owner, loca
 | storeManager | can_purchase_offer | handled | `crates/space-sim/src/services/store/store_manager.rs` |
 | storeManager | is_offer_purchasable | handled | `crates/space-sim/src/services/store/store_manager.rs` |
 
-The three preview calls return the crate's contents as `(typeID, quantity, None)` entries and change nothing; a preview of a crate item needs the same ownership, corporation hangar role and reachability as moving it. `GetCrate` returns an empty list. `OpenCrate` opens one ordinary direct-list crate. `ClaimLootFromCrateStack` opens up to 30 from one stack, all or nothing, and returns `(opened, requested)`; a larger stack opens 30 per call. Rewards are created immediately in the opener's personal hangar at the current station when docked, or in the active ship's cargo in space; the operation is refused if the cargo lacks room. A corporation-owned crate requires hangar Take permission and its rewards go to the opener. Source consumption, reward creation and receipts commit together, followed by notifications.
+The three preview calls return the crate's contents as `(typeID, quantity, None)` entries and change nothing; a preview of a crate item needs the same ownership, corporation hangar role and reachability as moving it. `GetCrate` remains a fixed empty-list response for a positive type ID representable as a signed 32-bit integer; invalid IDs are refused, and the call does not return a crate catalogue. `OpenCrate` opens one ordinary direct-list crate. `ClaimLootFromCrateStack` opens up to 30 from one stack, all or nothing, and returns `(opened, requested)`; a larger stack opens 30 per call. Rewards are created immediately in the opener's personal hangar at the current station when docked, or in the active ship's cargo in space; the operation is refused if the cargo lacks room. A corporation-owned crate requires hangar Take permission and its rewards go to the opener. Source consumption, reward creation and receipts commit together, followed by notifications.
 
 `GetCrateLocation(itemID)` checks the same source authorization and eligibility as opening, including complete choice catalogues, and returns the current reward destination without changing or reserving anything. Opening independently rechecks the current session and inventory.
 
@@ -1845,8 +1890,8 @@ The thirteen produced notices are project Created, Completed, Closed, Expired, P
 | lookupSvc | LookupOwners | handled | `crates/space-sim/src/services/lookup_svc.rs` |
 | lookupSvc | LookupPCOwners | handled | `crates/space-sim/src/services/lookup_svc.rs` |
 | lookupSvc | LookupWarableCorporationsOrAlliances | handled | `crates/space-sim/src/services/lookup_svc.rs` |
-| lookupSvc | LookupNoneNPCAccountOwners | fixed | `crates/space-sim/src/services/fixed.rs` |
-| lookupSvc | LookupKnownLocationsByGroup | fixed | `crates/space-sim/src/services/fixed.rs` |
+| lookupSvc | LookupNoneNPCAccountOwners | handled | `crates/social/src/lookup_svc.rs` |
+| lookupSvc | LookupKnownLocationsByGroup | handled | `crates/social/src/lookup_svc.rs` |
 | lookupSvc | LookupLocationsByGroup | fixed | `crates/space-sim/src/services/fixed.rs` |
 | lookupSvc | LookupCharacters | fixed | `crates/space-sim/src/services/fixed.rs` |
 | lookupSvc | LookupCorporations | fixed | `crates/space-sim/src/services/fixed.rs` |
@@ -2067,3 +2112,34 @@ Each committed write publishes one corporation-targeted notice: `CreatedNotice`,
 | eve_public.gateway.Events | Ping | handled | `crates/space-sim/src/gateway/transport.rs` |
 
 Gateway transport uses HTTP/2 gRPC; request routing is in `crates/space-sim/src/gateway/requests.rs`, and event handling is in `crates/space-sim/src/gateway/events.rs`. Unclaimed client events are ignored with debug logging; client completion messages do not grant progress or rewards. Notices use the native target oneof for application, user, character, corporation, alliance or solar system, matched against current identity; application identifiers are 16-byte UUIDs. Replaced, closed or slow stream generations are cleaned up without unregistering a replacement. Delivery is best-effort after commit, with no durable replay; reconnect and Get recover committed state. Ownership lookup is not token authentication, so the gateway needs a trusted network or authentication front door.
+
+## Live map overlays and station standing preflight
+
+| Service | Method | Status | Handler |
+|---|---|---|---|
+| machoNet | GetClusterGameStatisticsForClient | handled | `crates/space-sim/src/services/station/macho_net.rs` |
+| map | GetMyExtraMapInfo | handled | `crates/space-sim/src/services/map/map.rs` |
+| map | GetMyExtraMapInfoAgents | handled | `crates/space-sim/src/services/map/map.rs` |
+| map | GetBeaconCount | handled | `crates/space-sim/src/services/map/map.rs` |
+| corpStationMgr | DoStandingCheckForStationService | handled | `crates/space-sim/src/services/station/corp_station_mgr.rs` |
+
+`GetClusterGameStatisticsForClient('EVE', default)` returns `(total, docked, 1)`.
+Both dictionaries use `solarSystemID - 30000000`. The client subtracts the
+docked subset from total to display pilots in space. Corporation map records
+contain `characterID` and solar-system `locationID`, for online player-corporation
+members only. Agent standings are a `fromID, rank` Rowset in raw-standing units
+divided by ten; `eveCfg.CanUseAgent` applies client skill bonuses exactly once.
+Beacon counts are keyed by unmodified solar-system IDs
+and disclose only active non-covert sources under the caller's existing fleet grant.
+
+Wallet recipient lookup takes `(searchStr, exact)`, including the client's
+integer exact flag, and returns player character/corporation owner rows.
+Legacy location lookup takes exactly `(groupID, searchStr)` and returns
+`itemID`, `itemName`, `typeID` and `groupID` records from startup map data.
+
+Station preflight takes one service ID and requires the current NPC station.
+It compares owner and system-faction restrictions, using the corporation
+aggregate for office rental and personal standings otherwise. The existing
+shared two-decimal rounding and native errors retain `from_id`, `to_id`,
+`current_standing` and `required_standing` parameters. No schema, startup loader
+or timer is added by these handlers.

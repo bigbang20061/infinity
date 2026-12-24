@@ -2,7 +2,8 @@
 //! defers its committed transition onto the source system actor, then runs the
 //! database transaction, publication and reconciliation from that boundary.
 //! Only an accepted stargate departure carries its gate ID through settlement;
-//! other shared transfers cannot publish a stargate fact.
+//! other shared transfers cannot publish a stargate fact. Genuine gate/wormhole
+//! events freeze the admitted hull, incarnation and provenance before departure.
 
 use super::*;
 
@@ -140,6 +141,24 @@ impl World {
                 .unwrap_or(Ok(None)).ok().flatten()
         };
         let sender = jump_cost.as_ref().map(|cost| cost.sender.clone());
+        // Freeze the admitted hull before it leaves the source actor. A later
+        // consumer must never look up whichever ship the pilot boards next.
+        let travel_context = self.online_session(character).map(|session| infinity_service::facts::FactContext {
+            corporation_id: (prepared.ball.corp_id > 0).then_some(prepared.ball.corp_id),
+            alliance_id: (prepared.ball.alliance_id > 0).then_some(prepared.ball.alliance_id),
+            faction_id: session.faction_id, ship_id: Some(ship), ship_type_id: Some(prepared.ball.type_id),
+            system_id: Some(dest), station_id: None,
+            origin: if session.role & infinity_core::consts::ROLE_QA != 0 {
+                infinity_service::facts::FactOrigin::Qa
+            } else { infinity_service::facts::FactOrigin::Natural },
+        });
+        let ship_incarnation = if travel_context.is_some() && cloak_until.is_some()
+            && (wormhole.is_some() || source_gate.is_some()) {
+            self.with(source, move |s| {
+                s.ensure_combat_facts();
+                s.combat_entity(ship).map(|entity| entity.incarnation)
+            }).await.flatten()
+        } else { None };
         let plan = Arc::new(TransferSettlement {
             world: Arc::downgrade(&world), db, character, ship, source, dest,
             original: prepared.ball.clone(), position, prior_position: Mutex::new(None),
@@ -262,12 +281,14 @@ impl World {
                                     crate::lua::events::GameEvent::WormholeEntered {
                                         char_id: character, ship_id: ship, wormhole_id,
                                         from_system_id: source, to_system_id: dest, occurred_at: now,
+                                        context: travel_context, ship_incarnation,
                                     });
                             } else if let Some(gate_id) = source_gate {
                                 outbox.event_from(crate::db::outbox::SourceKey::new("StargateJumped", occurrence),
                                     crate::lua::events::GameEvent::StargateJumped {
                                         char_id: character, ship_id: ship, gate_id: Some(gate_id),
                                         from_system_id: source, to_system_id: dest, occurred_at: now,
+                                        context: travel_context, ship_incarnation,
                                     });
                             }
                         }

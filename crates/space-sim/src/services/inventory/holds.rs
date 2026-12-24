@@ -134,7 +134,7 @@ pub(crate) fn effective_capacity(fit: &Fit, flag: i32) -> CapacityLimit {
     if flag == FLAG_FRIGATE_ESCAPE_BAY && value > 0.0 { CapacityLimit::Finite(1.0) } else { CapacityLimit::Finite(value) }
 }
 
-pub(super) fn admission(sde: &Sde, flag: i32, type_id: i32, singleton: bool, quantity: i64) -> Result<f64, CallError> {
+pub(in crate::services) fn admission(sde: &Sde, flag: i32, type_id: i32, singleton: bool, quantity: i64) -> Result<f64, CallError> {
     if !accepts(sde, flag, type_id) { return Err(user_error(messages::MSG_CANNOT_STORE_DESTINATION_RESTRICTED, vec![])); }
     if stack_size(singleton, quantity) <= 0 {
         return Err(user_error(messages::MSG_CANNOT_STORE_DESTINATION_RESTRICTED, vec![]));

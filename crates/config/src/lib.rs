@@ -4,12 +4,15 @@
 
 pub mod deployment;
 pub mod bounty;
+pub mod ess;
 pub mod game;
 pub mod map;
 pub mod scheduler;
 pub mod lua;
 pub mod progress;
 pub mod shared_settings;
+pub mod random_jump;
+pub mod facwar;
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -44,6 +47,7 @@ pub struct Config {
     pub scheduler: scheduler::SchedulerConfig,
     pub lua: lua::LuaConfig,
     pub bounty: bounty::BountyConfig,
+    pub ess: ess::EssConfig,
     pub map: map::MapConfig,
     pub shared_settings: shared_settings::SharedSettingsConfig,
     pub game: NestedGameConfig,
@@ -65,6 +69,8 @@ pub struct Config {
     pub exploration: game::world::ExplorationConfig,
     pub industry: game::economy::IndustryConfig,
     pub fleets: game::social::FleetsConfig,
+    pub random_jump: random_jump::RandomJumpConfig,
+    pub facwar: facwar::FacwarConfig,
     pub corporations: game::social::CorporationsConfig,
     pub contracts: game::social::ContractsConfig,
     pub clones: game::social::ClonesConfig,
@@ -92,6 +98,7 @@ impl PartialEq for Config {
             && self.scheduler == other.scheduler
             && self.lua == other.lua
             && self.bounty == other.bounty
+            && self.ess == other.ess
             && self.progress == other.progress
             && self.map == other.map
             && self.shared_settings == other.shared_settings
@@ -113,6 +120,8 @@ impl PartialEq for Config {
             && self.exploration == other.exploration
             && self.industry == other.industry
             && self.fleets == other.fleets
+            && self.random_jump == other.random_jump
+            && self.facwar == other.facwar
             && self.corporations == other.corporations
             && self.contracts == other.contracts
             && self.clones == other.clones
@@ -270,6 +279,7 @@ impl Config {
     pub fn game_config(&self) -> GameConfig {
         GameConfig {
             bounty: self.bounty.clone(),
+            ess: self.ess.clone(),
             map: self.map.clone(),
             shared_settings: self.shared_settings.clone(),
             daily_goals: self.game.daily_goals.clone(),
@@ -294,6 +304,8 @@ impl Config {
             industry: self.industry.clone(),
             progress: self.progress.clone(),
             fleets: self.fleets.clone(),
+            random_jump: self.random_jump.clone(),
+            facwar: self.facwar.clone(),
             corporations: self.corporations.clone(),
             contracts: self.contracts.clone(),
             clones: self.clones.clone(),

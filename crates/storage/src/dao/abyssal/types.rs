@@ -1,5 +1,6 @@
 //! Typed ordinary Abyss identities. Times and durations use client FILETIME units.
 //! Sampled JSON is serialized RunPlan, never a catalogue of static definitions.
+//! A run's nullable primitive birth provenance is frozen with its deployment.
 use crate::Error;
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +43,7 @@ pub struct Run {
     pub entrance_open: bool,
     pub state: RunState,
     pub finished_at: Option<i64>,
+    pub fact_origin: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {

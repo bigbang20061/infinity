@@ -1,6 +1,8 @@
 //! Immutable combat facts and their server-side Lua projections.
 //! These snapshots are not client protocol objects and contain no live handles.
 
+pub mod most_damage;
+
 use mlua::{Lua, Table, Value};
 use serde::{Deserialize, Serialize};
 use super::{GameEvent, fields::{LuaField, set_field}}; use infinity_service::facts::FactContext;
@@ -31,7 +33,12 @@ pub struct CombatSlice { pub index: u64, pub qualification_epoch: u64, pub bound
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CombatAction { pub settlement: SettlementId, pub occurred_at: i64, pub amounts: [BinaryAmount; 3] }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum CombatActionKind { Damage, RemoteRepair }
+pub enum CombatActionKind {
+    Damage, RemoteRepair,
+    CapacitorTransfer, CapacitorLeech, CapacitorNeutralization,
+    TargetedJam, SensorDamp, StasisWeb, TargetPaint,
+    WarpDisruption, WarpScramble, TrackingDisruption,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CombatInterval { pub activation: SettlementKey, pub segment_sequence: u64, pub active_after: i64, pub active_until: i64 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,7 +220,7 @@ impl LuaField for [BinaryAmount; 3] {
     }
 }
 lua_struct!(CombatAction { settlement, occurred_at, amounts });
-lua_enum!(CombatActionKind { Damage, RemoteRepair });
+lua_enum!(CombatActionKind { Damage, RemoteRepair, CapacitorTransfer, CapacitorLeech, CapacitorNeutralization, TargetedJam, SensorDamp, StasisWeb, TargetPaint, WarpDisruption, WarpScramble, TrackingDisruption });
 lua_struct!(CombatSlice { index, qualification_epoch, boundary_at, active_until, first_occurred_at, last_occurred_at, successful_count, amount });
 lua_struct!(CombatInterval { activation, segment_sequence, active_after, active_until });
 lua_struct!(KillParticipant { character_id, entity, final_blow, damage });

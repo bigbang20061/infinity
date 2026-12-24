@@ -36,6 +36,26 @@ pub(super) fn item(id: i64, quantity: i64) -> Item {
     Item { item_id: id, type_id: 1, owner_id: 1, location_id: 1, flag_id: 1, quantity, singleton: false, group_id: 1, category_id: 1, custom_info: None, binding_owner: None }
 }
 
+#[tokio::test]
+#[ignore = "requires INFINITY_TEST_DATABASE_URL pointing to a dedicated database with SDE"]
+async fn unanchored_structure_is_not_ordinary_stock_until_scooped() {
+    crate::tests::init_config();
+    let db = crate::db::Db::connect(&crate::tests::database::test_database()).await.unwrap();
+    let sde = crate::sde::load(&db).await.unwrap();
+    let mut root = item(1, 1);
+    root.type_id = 35832; // Astrahus
+    root.location_id = 30_000_142;
+    root.flag_id = 0;
+    root.singleton = true;
+    assert!(super::access::structure_root(&sde, &root));
+    root.singleton = false;
+    assert!(super::access::structure_root(&sde, &root));
+    root.location_id = 10_000_000_000_001;
+    root.flag_id = FLAG_CARGO;
+    assert!(!super::access::structure_root(&sde, &root));
+    assert!(super::stacks::reject_facilities(&sde, std::iter::once(root.type_id)).is_err());
+}
+
 pub(super) async fn prepared_move<X: Send>(
     tx: &(impl infinity_storage::Executor + ?Sized), sde: &std::sync::Arc<Sde>, outbox: &mut Outbox<X>,
     item: &Item, destination: &Destination, take: Option<i64>, custody: Custody, actor: i64,

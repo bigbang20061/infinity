@@ -7,6 +7,8 @@ use infinity_core::consts::{FLAG_CARGO, TYPE_CAPSULE, dogma::{ATTR_CONSUMPTION_T
     EFFECT_CYNO_GENERATION}};
 use infinity_service::call::Call;
 use infinity_wire::macho::{Address, cmd};
+#[path = "../../../tests/organization_capture.rs"]
+mod map_capture;
 
 const EVENT: &str = "OnFleetJumpBeaconModuleChange";
 const GENERATORS: [(i32, i32); 3] = [(21096, 21094), (28646, 28650), (52694, 52696)];
@@ -56,6 +58,13 @@ async fn ship_cynos_publish_three_families_pay_resident_fuel_and_retire() {
             }).await.unwrap().expect("real field ball");
             assert_eq!((field.1, field.2, field.3), (owner, ship, None));
             assert_eq!(f64::from(field.4), sde.types.get(field_type).unwrap().radius.unwrap());
+            let map_call = Call { request: None, service: "map", method: "GetBeaconCount", args: &[], kwargs: &Value::None, bound: false, bind_params: None };
+            let count = crate::services::dispatch(&mut source.client, &map_call).await.unwrap();
+            let expected = if index == 1 { Value::Dict(vec![]) } else { Value::Dict(vec![(Value::Int(system), Value::Int(1))]) };
+            assert_eq!(count, expected, "covert fields never appear on the map");
+            map_capture::record("services::effects::active_cycle::tests::cyno::ship_cynos_publish_three_families_pay_resident_fuel_and_retire",
+                &format!("map-active-{generator}"), &count, serde_json::json!({"charid":owner,"fleetid":fleet}),
+                serde_json::json!({"service":"map","method":"GetBeaconCount","args":[],"system":system,"expected_count":if index == 1 {0} else {1}}), None);
             let events = drain(&mut guest_rx);
             assert!(events.iter().any(|(name, args)| name == EVENT && args == &vec![Value::Int(owner),
                 Value::Int(system), Value::Int(field.0), Value::Int(i64::from(field_type)), Value::Bool(true)]));
@@ -92,6 +101,11 @@ async fn ship_cynos_publish_three_families_pay_resident_fuel_and_retire() {
                 && args.first() == Some(&Value::Int(owner)) && args.last() == Some(&Value::Bool(false))));
             assert!(matches!(crate::services::fleets::dispatch(&mut source.client, &broadcast).await.unwrap(),
                 Err(infinity_service::call::CallError::User { .. })), "expired source cannot broadcast an old beacon");
+            let count = crate::services::dispatch(&mut source.client, &map_call).await.unwrap();
+            assert_eq!(count, Value::Dict(vec![]), "retired fields leave no map count");
+            map_capture::record("services::effects::active_cycle::tests::cyno::ship_cynos_publish_three_families_pay_resident_fuel_and_retire",
+                &format!("map-retired-{generator}"), &count, serde_json::json!({"charid":owner,"fleetid":fleet}),
+                serde_json::json!({"service":"map","method":"GetBeaconCount","args":[],"system":system,"expected_count":0}), None);
             drop(gate);
         }).await;
         crate::services::fleets::lifecycle::leave(&world, source.fixture.character);

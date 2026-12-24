@@ -8,13 +8,28 @@ pub(super) async fn wait_until(due:i64) {
     let millis=infinity_core::time::ms_from_filetime_ticks(remaining);
     tokio::time::sleep(std::time::Duration::from_millis(u64::try_from(millis).unwrap()+1)).await;
 }
-pub(super) async fn deploy(f:&Fixture,pilot:usize)->(Resources,i64) {
-    deploy_kind(f,pilot,true).await
+use super::skyhook_economy::PrivateCargo;
+use infinity_storage::dao::{customs,items::loading::ItemQuery};
+
+pub(super) const POCO_SETTINGS:customs::Settings=customs::Settings {
+    hour:17,rates:[Some(0.0),None,Some(0.5),Some(0.4),None,Some(0.2),Some(0.1)],
+    standing:-5.0,allow_alliance:true,allow_standings:true,
+};
+
+#[cfg(feature="tests-services")]
+pub(super) async fn deploy_with_refusals(f:&Fixture,pilot:usize)->(Resources,i64,PrivateCargo) {
+    let (r,id,cargo)=deploy_kind::<true>(f,pilot,true).await;
+    (r,id,cargo.unwrap())
+}
+pub(super) async fn deploy(f:&Fixture,pilot:usize)->(Resources,i64,PrivateCargo) {
+    let (r,id,cargo)=deploy_kind::<false>(f,pilot,true).await;
+    (r,id,cargo.unwrap())
 }
 pub(super) async fn deploy_capacity(f:&Fixture,pilot:usize)->(Resources,i64) {
-    deploy_kind(f,pilot,false).await
+    let (r,id,_)=deploy_kind::<false>(f,pilot,false).await;
+    (r,id)
 }
-async fn deploy_kind(f:&Fixture,pilot:usize,reagents:bool)->(Resources,i64) {
+async fn deploy_kind<const REFUSALS:bool>(f:&Fixture,pilot:usize,reagents:bool)->(Resources,i64,Option<PrivateCargo>) {
     let resources=Resources {db:f.resources.db.clone(),sde:f.resources.sde.clone(),world:f.resources.world.clone()};
     let definitions=service::production::current().unwrap();
     let occupied=skyhooks::list(&resources.db,Some(f.ids.systems[0]),None).await.unwrap();
@@ -30,11 +45,121 @@ async fn deploy_kind(f:&Fixture,pilot:usize,reagents:bool)->(Resources,i64) {
     f.install_pilot(pilot,0,position).await;
     let source=items::transfers::insert(&resources.db,infinity_sde::space_components::skyhooks::TYPE_SKYHOOK,f.ids.characters[pilot],f.ids.ships[pilot],infinity_core::consts::FLAG_CARGO,1).await.unwrap();
     assert!(service::deployment::deploy(resources.clone(),f.identity(pilot),source,1,Some(f.ids.characters[pilot])).await.is_err());
+    let db=&resources.db;
+    let system=f.ids.systems[0];
+    let owner=f.ids.corps[pilot];
+    #[cfg(feature="tests-services")]
+    if REFUSALS {
+        super::skyhook_fast::refusals(f,&resources,pilot,source,planet.planet,position).await;
+    }
+    let kind=if reagents {customs::POCO} else {customs::GANTRY};
+    let old=items::creation::positioned(db,kind,owner,system,position).await.unwrap();
+    let office=customs::Office {item_id:old,planet_id:planet.planet,system_id:system,owner_id:owner,type_id:kind,
+        state:customs::ANCHORED,due:None,generation:7,updated_at:infinity_core::time::filetime_now(),
+        x:position[0],y:position[1],z:position[2]};
+    assert!(customs::insert(db,&office).await.unwrap());
+    resources.world.project_customs(office,false).await.unwrap();
+    let config=POCO_SETTINGS;
+    let cargo=if reagents {
+        let ty=i32::try_from(planet.reagents[0].type_id).unwrap();
+        Some(PrivateCargo::seed(&resources,f,old,ty).await)
+    } else {None};
+    // Missing POCO configuration or another owner's gantry materials must
+    // leave the source, occupied slot and physical projection intact.
+    let material=if reagents {None} else {
+        Some(items::transfers::insert(db,34,f.ids.characters[0],old,151,3).await.unwrap())
+    };
+    refused(f,&resources,pilot,source,office).await;
+    if let Some(cargo)=&cargo {
+        cargo.check(&resources,[old;2]).await;
+        assert!(customs::configure(db,old,&config).await.unwrap());
+    }
+    if let Some(id)=material {
+        let stack=infinity_service::items::load_items(db,&resources.sde,ItemQuery::Id(id)).await.unwrap().pop().unwrap();
+        assert_eq!((stack.location_id,stack.quantity,stack.flag_id),(old,3,151));
+        assert!(infinity_storage::dao::starbases::relocate(db,&stack,stack.owner_id,f.ids.ships[0],infinity_core::consts::FLAG_CARGO).await.unwrap());
+    }
+    let capture = reagents && std::env::var("INFINITY_FW_NATIVE_CAPTURE").as_deref() == Ok("1");
+    let receivers = if capture {
+        let mut owners = Vec::new();
+        let ty = planet.reagents[0].type_id;
+        for index in [0, 2] {
+            let recipient = f.ids.characters[index];
+            let rows = items::loading::load_items(db, ItemQuery::OwnerLocationFlag(
+                recipient, old, infinity_core::consts::FLAG_HANGAR)).await.unwrap();
+            let [stack] = rows.as_slice() else { panic!("expected one private stack per owner") };
+            assert_eq!(i64::from(stack.type_id), if index == 0 { ty } else { 2867 });
+            owners.push((recipient, stack.item_id));
+        }
+        println!("SKYHOOK_CONTEXT {old} {source} {ty} {} {} {} {}",
+            owners[0].0, owners[0].1, owners[1].0, owners[1].1);
+        capture::settings(f, pilot, old).await;
+        Some([(owners[0].0, online(f, 0)), (owners[1].0, online(f, 2))])
+    } else { None };
     let item=service::deployment::deploy(resources.clone(),f.identity(pilot),source,1,Some(f.ids.corps[pilot])).await.unwrap();
+    if let Some(receivers) = receivers {
+        for (recipient, mut rx) in receivers {
+            while let Ok((event, args)) = rx.try_recv() {
+                if event == "OnItemChange" && matches!(args.get(1), Some(marshal::Value::Dict(fields))
+                    if fields.contains(&(marshal::Value::Int(infinity_core::consts::IX_LOCATION_ID), marshal::Value::Int(old)))) {
+                    let bytes = marshal::dumps(&marshal::Value::tuple(args));
+                    println!("FW_NATIVE_CAPTURE {}", serde_json::json!({
+                        "kind":"notification", "event":event, "recipient":recipient,
+                        "args_hex":infinity_core::hash::hex_bytes(&bytes)
+                    }));
+                }
+            }
+            resources.world.unregister_pilot_generation(recipient, Some(recipient));
+        }
+        capture::settings(f, pilot, item).await;
+    }
     let initial=skyhooks::read(&resources.db,item).await.unwrap().unwrap();
     assert_eq!(initial.item_id,source);assert_eq!(initial.silo_id.is_some(),!planet.reagents.is_empty());assert!(!initial.active);
-    (resources,item)
+    assert_eq!(initial.activation_at,Some(initial.deployed_at+infinity_core::time::filetime_ticks_from_seconds(1800)));
+    assert!(customs::get(db,old).await.unwrap().is_none());
+    assert!(items::loading::load_items(db,ItemQuery::Id(old)).await.unwrap().is_empty());
+    assert_eq!(customs::occupied(db,&[planet.planet]).await.unwrap(),vec![planet.planet]);
+    let settings=skyhooks::settings::read(db,item).await.unwrap().unwrap();
+    assert!(settings.take_acl.is_none());
+    if let Some(cargo)=&cargo {
+        cargo.check(&resources,[item;2]).await;
+        assert_eq!(settings.tax_rates,config.rates);
+        assert_eq!((settings.standing,settings.reinforce_hour),(config.standing,i64::from(config.hour)));
+        assert!(settings.allow_alliance&&settings.allow_standings);
+    } else {
+        assert_eq!(settings.tax_rates,[Some(rules.default_tax);7]);
+    }
+    let (character,ship)=(f.ids.characters[pilot],f.ids.ships[pilot]);
+    let silo=initial.silo_id;
+    assert_eq!(resources.world.with(system,move |s|!s.contains(old)&&!s.is_customs(old)&&s.contains(item)
+        && silo.is_none_or(|id|s.contains(id)&&s.skyhook_parent(id)==Some(item))
+        && !s.skyhook_pi_access(character,ship,item,None)).await,Some(true));
+    (resources,item,cargo)
 }
+
+pub(super) async fn refused(f:&Fixture,r:&Resources,pilot:usize,source:i64,office:customs::Office) {
+    let db=&r.db;
+    let (old,system,planet)=(office.item_id,office.system_id,office.planet_id);
+    let owner=f.ids.corps[pilot];
+    let settings=customs::optional_settings(db,old).await.unwrap();
+    let mut rx=online(f,pilot);
+    assert!(service::deployment::deploy(r.clone(),f.identity(pilot),source,1,Some(owner)).await.is_err());
+    assert_eq!(customs::get(db,old).await.unwrap(),Some(office));
+    assert_eq!(customs::optional_settings(db,old).await.unwrap(),settings);
+    assert_eq!(customs::occupied(db,&[planet]).await.unwrap(),if office.state==customs::FREE {vec![]} else {vec![planet]});
+    if office.state!=customs::FREE {
+        assert!(skyhooks::replacement::matches(db,planet,Some(old)).await.unwrap());
+    }
+    assert!(skyhooks::read(db,source).await.unwrap().is_none());
+    let untouched=items::loading::load_items(db,ItemQuery::Id(source)).await.unwrap().pop().unwrap();
+    assert_eq!((untouched.location_id,untouched.quantity),(f.ids.ships[pilot],1));
+    assert_eq!(r.world.with(system,move |s|s.is_customs(old)&&s.contains(old)&&!s.contains(source)).await,Some(true));
+    assert!(!std::iter::from_fn(||rx.try_recv().ok()).any(|(event,_)|matches!(event.as_str(),"OnItemChange"|"OnSkyhookFirstActivation")));
+    let character=f.ids.characters[pilot];
+    r.world.unregister_pilot_generation(character,Some(character));
+}
+#[path = "capture.rs"]
+mod capture;
 pub(super) async fn activate(resources:&Resources,item:i64)->skyhooks::SkyhookRow {
     let row=skyhooks::read(&resources.db,item).await.unwrap().unwrap();
     wait_until(row.activation_at.unwrap()).await;

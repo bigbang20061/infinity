@@ -24,8 +24,8 @@ const NAME: &str = "lua::tests::daily_goals::retained_assignment_survives_reload
 pub(crate) fn source(root: &Path, version: &str, changed: bool) {
     let content = root.join("content/daily_goals");
     std::fs::create_dir_all(content.join("data")).unwrap();
-    let registration = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/lua/daily_goals.lua")).replace("content_version = \"2\"", &format!("content_version = \"{version}\""));
-    let mut data = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/lua/content/daily_goals/data/daily_goals.json")).replacen("\"version\": \"2\"", &format!("\"version\": \"{version}\""), 1);
+    let registration = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/lua/daily_goals.lua")).replace("content_version = \"3\"", &format!("content_version = \"{version}\""));
+    let mut data = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/lua/content/daily_goals/data/daily_goals.json")).replacen("\"version\": \"3\"", &format!("\"version\": \"{version}\""), 1);
     let mut policy = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/lua/content/daily_goals/policy.lua")).to_owned();
     if changed {
         data = data.replace("\"key\":\"bonus\",\"target\":2", "\"key\":\"bonus\",\"target\":3");

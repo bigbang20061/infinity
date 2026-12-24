@@ -35,13 +35,14 @@ async fn main() -> Result<()> {
     infinity_config::init_game(cfg.game_config())?;
     gateway::validate()?;
     let db = db::Db::connect(&cfg.database).await?
-        .with_progress_registry(progress::Registry::new(vec![progress::lua_observer], vec![services::skill_plans::progress::registration(), services::daily_goals::progress::registration(), services::projects::progress::registration(), services::sovereignty::indices::progress::registration(), services::legacy_achievements::progress::registration(), services::achievements::progress::registration()])?);
+        .with_progress_registry(progress::Registry::new(vec![progress::lua_observer], vec![services::skill_plans::progress::registration(), services::daily_goals::progress::registration(), services::projects::progress::registration(), services::sovereignty::indices::progress::registration(), services::legacy_achievements::progress::registration(), services::achievements::progress::registration(), progress::ship_adaption::registration()])?);
     progress::migration::migrate(&db).await?;
     let db = progress::reconcile(db).await?;
     infinity_social::corps::shares::seed(&db).await.map_err(startup_call_error)?;
     let sde = Arc::new(sde::load(&db).await?);
     services::standings::initialize(&sde);
     services::corps::initialize(&db, &sde).await.map_err(startup_call_error)?;
+    services::facwar::seed(&db, &sde).await?;
     infinity_social::skill_plans::validation::audit(&db, &sde).await?;
     let types = sde.types.len();
     info!(target: "infinity_server::db", "database ready ({types} types in SDE)");
@@ -76,6 +77,10 @@ async fn main() -> Result<()> {
     let sovereignty_resources = services::sovereignty::Resources { db: db.clone(), sde: sde.clone(), world: world.clone() };
     services::sovereignty::recovery::recover(&sovereignty_resources).await.map_err(startup_call_error)?;
     services::skyhooks::recovery::restore(&db, &sde, &world).await?;
+    services::starbases::recover(&world).await?;
+    services::structures::deployment::jobs::recover_deadlines(&db).await
+        .map_err(|e| anyhow::anyhow!("structure deadline recovery: {e:?}"))?;
+    services::customs::recover(&world).await?;
     services::mercenary_dens::recovery::recover_all(&db, &sde, &world).await?;
     space::sovereignty::open(&world);
     let restored = services::bounty::restore_activations(&db, &world).await.map_err(startup_call_error)?;
@@ -86,6 +91,7 @@ async fn main() -> Result<()> {
     services::subscriptions::deadlines::recover(&db).await.map_err(startup_call_error)?;
     services::ship_cosmetics_mgr::expiry::recover(&db, &world).await.map_err(startup_call_error)?;
     services::ship::deployables::jobs::recover_deadlines(&db).await.map_err(startup_call_error)?;
+    services::ess::initialize::run(&db, &sde).await.map_err(startup_call_error)?;
     let (scheduler_stop, scheduler_shutdown) = tokio::sync::watch::channel(false);
     let mut registrations = services::scheduler_registrations();
     registrations.push(services::sovereignty::jobs::registration());

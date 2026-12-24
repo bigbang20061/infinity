@@ -59,7 +59,8 @@ pub(super) async fn attack(db: &Db, world: &Arc<World>, system: i64, order: Orde
             // Its source is dead: never reprepare or test the live-source Fence.
             let blast_at = s.combat_fact_time();
             let outcome = (|| -> Result<_, CallError> {
-                if s.combat_membership_generation(target) != Some(incarnation) { return Ok(None); }
+                if s.combat_membership_generation(target) != Some(incarnation)
+                    || s.force_field_protected(target) { return Ok(None); }
                 let Some(victim) = s.ball(target).filter(|ball|
                     ball.cloak == 0 && ball.mode != crate::space::MODE_WARP) else { return Ok(None) };
                 let Some(signature) = s.sde().map(|sde| weapons::target_signature(sde, victim)) else { return Ok(None) };

@@ -8,6 +8,7 @@ mod station_delivery;
 mod oracle;
 mod allocations;
 mod definitions;
+mod warfare;
 
 use super::*;
 use infinity_core::consts::{FILETIME_DAY, FILETIME_SECOND};
@@ -28,7 +29,8 @@ fn currency(value: &mut DynamicMessage, units: i64, nanos: i32) {
 fn configuration(method: &str) -> DynamicMessage {
     let mut value = named("eve_public.freelance.contributionmethod.Configuration");
     nested(&mut value,"contribution_method",|id|put(id,"name",P::String(method.into())));
-    nested(&mut value,"version",|version|put(version,"major",P::U32(1)));
+    let minor = u32::from(std::env::var_os("INFINITY_FREELANCE_STATION_SEED").is_none() && std::env::var_os("INFINITY_PROJECTS_RESTART_INPUT").is_none());
+    nested(&mut value,"version",|version|{put(version,"major",P::U32(1));put(version,"minor",P::U32(minor));});
     value
 }
 fn notice(scene: &Scene, id: &str, suffix: &str, project: &[u8;16], actor: usize,

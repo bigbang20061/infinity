@@ -10,7 +10,8 @@
 //! travels only inside its hull. A removal from a foreign loot-rights root
 //! re-checks the frozen sharing tuple and the caller's resident law under
 //! the same row locks as the move; an unauthorized removal commits with a
-//! suspect consequence. POS tower control is not modelled.
+//! suspect consequence. Starbase inventories use dedicated access rather
+//! than generic moves; a nearby array may authorize active-ship refitting.
 //! Resident hulls from the source, destination and reservation ancestry share
 //! ship locks acquired after the economy lock and before loaded-hold gates.
 //! New module installations journal a fitting fact; same-slot no-op moves do not.
@@ -23,7 +24,7 @@ use super::is_internal_modifier_flag;
 use infinity_service::inventory::is_fitting_flag;
 use infinity_service::items::notify_corp_item_change; use infinity_service::items::notify_item_change;
 use super::reachability::{Endpoint, Reachability};
-use super::stacks::split_stack;
+use super::stacks::{reject_facilities, split_stack};
 use infinity_core::consts::{CATEGORY_SHIP, FLAG_CARGO, FLAG_CORP_DELIVERIES, FLAG_HANGAR, IX_FLAG, IX_LOCATION_ID, IX_OWNER_ID, IX_SINGLETON, IX_STACK_SIZE, LOCATION_JUNKYARD};
 use infinity_storage::dao::items::{inventory as inventory_dao, loading::{Item, ItemQuery}};
 use {infinity_storage::Executor, crate::db::outbox::Outbox};
@@ -69,6 +70,7 @@ pub(in crate::services) enum MoveEffect {
     Bank(super::super::combat::banks::BankStop),
     Online(super::super::effects::online::OnlineChanged),
     DebrisEmpty { system: i64, root: i64, empty: bool },
+    LaunchCollected { system: i64, root: i64 },
 }
 crate::progress::leaf_effect!(MoveEffect);
 
@@ -84,6 +86,7 @@ pub(in crate::services) fn dispatch_move<T>(value: T, outbox: Outbox<MoveEffect>
             MoveEffect::DebrisEmpty { system, root, empty } => world.post(system, move |s| {
                 if s.contains(root) { s.publish_is_empty(root, empty); }
             }),
+            MoveEffect::LaunchCollected { system, root } => world.post(system, move |s| { s.remove_ball(root); }),
             MoveEffect::Online(_) => unreachable!(),
         }; Ok(()) },
         |notification| {
@@ -175,6 +178,7 @@ pub(crate) async fn move_item(
         return Err(notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION));
     };
     let destination_ancestry = infinity_storage::dao::items::deliveries::ancestry(db, location).await.map_err(db_err)?;
+    reject_facilities(sde, source_ancestry.iter().chain(&destination_ancestry).map(|row| row.type_id))?;
     let source_ids: Vec<_> = source_ancestry.iter().map(|row| row.item_id).collect();
     let destination_ids: Vec<_> = destination_ancestry.iter().map(|row| row.item_id).collect();
     let source_root = loss_root(db, &source_ids).await?;
@@ -272,8 +276,6 @@ pub(crate) async fn move_item(
     // transaction under the same locked facts the removal uses.
     let risky = matches!(source_proof, Some(SourceProof::ForeignLoot { consequence: Consequence::Suspect }));
     let (db_task, world_task) = (db.clone(), world.clone());
-    // An in-space fit change needs a live depot facility, proved by the fresh
-    // admission below once every resource the transaction consumes is held.
     // Charges never count as a refit.
     let refit_shape = station.is_none() && system.is_some()
         && item.category_id != i64::from(infinity_core::consts::CATEGORY_CHARGE)
@@ -309,12 +311,14 @@ pub(crate) async fn move_item(
         }
     } else { None };
     let (world_dispatch, sender_dispatch, pending_dispatch) = (world_task.clone(), sender_dispatch_src.clone(), loot_pending.clone());
-    // Every resource the transaction consumes is now held; one fresh actor
-    // turn refreshes this capture's depot facts at the turn's own clock:
-    // a Take proof for a source root or an in-place relocation, an Add for a
-    // foreign destination, and resolves the refit facility the shape
-    // demands. A refresh the actor refuses stops the write here, and the
-    // same refreshed facts serve every transaction retry.
+    // Refresh physical admission after taking the ship locks. An array
+    // substitutes only for fitting, never for access to a depot's inventory.
+    let sma = if refit_shape {
+        match crate::services::starbases::facilities::refit(&identity, &db, world, &sde).await {
+            Ok(proof) => proof,
+            Err(error) => return holds.finish(&db, world, Err(error), &[]).await,
+        }
+    } else { None };
     let mut depot_accessed: Vec<super::deployable_access::DepotObserved> = Vec::new();
     let mut facility = None;
     let mut depot_writes: Vec<(i64, super::deployable_access::DepotCapability)> = Vec::new();
@@ -330,7 +334,7 @@ pub(crate) async fn move_item(
             } else { super::deployable_access::DepotCapability::Add })));
         depot_writes.sort_by_key(|&(id, capability)| (id, std::cmp::Reverse(capability as u8)));
         depot_writes.dedup_by_key(|write| write.0);
-        let Some(found) = reachability.refresh_depots(world, &depot_writes, refit_shape).await
+        let Some(found) = reachability.refresh_depots(world, &depot_writes, refit_shape && sma.is_none()).await
             else { return holds.finish(&db, world, Err(notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION)), &[]).await };
         facility = found;
         depot_accessed = depot_writes.iter()
@@ -360,6 +364,7 @@ pub(crate) async fn move_item(
             let destination_parent = destination_parent.clone();
             let loot_pending = loot_pending.clone();
             Box::pin(async move {
+                if let Some(proof) = sma { proof.lock(tx).await?; }
                 // The attempt's own fence serializes its commit with the
                 // later proof; an already-journaled source is the exact
                 // committed fact, so nothing is written again.
@@ -452,6 +457,8 @@ pub(crate) async fn move_item(
                         && row.flag_id == item.flag_id && row.quantity == item.quantity && row.singleton == item.singleton) {
                     return Err(notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION));
                 }
+                super::reject_orbital_move(item.type_id, &source_ancestry, &destination_ancestry)?;
+                crate::space::planetary_launch::check_move(tx, item.type_id, &source_ancestry, &destination_ancestry, char_id, system).await?;
                 if !subtree.is_empty()
                     && inventory_dao::descendants(tx, &[item.item_id]).await.map_err(db_err)? != subtree {
                     return Err(notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION));
@@ -484,13 +491,11 @@ pub(crate) async fn move_item(
                     super::super::effects::fitting::free_slot(tx, sde.clone(), owner, location, item.item_id, item.type_id).await?
                         .ok_or_else(|| notify_error(messages::fitting::SLOTS))?
                 } else { classify_move_flag(item.category_id, flag).0 };
-                // An in-space fit change on the active ship (a module
-                // arriving at a slot or leaving one) needs the live depot
-                // facility proof sampled before this transaction; charges are
-                // exempt exactly like the upstream refit gate.
                 if station.is_none() && item.category_id != i64::from(infinity_core::consts::CATEGORY_CHARGE)
                     && (source_fitting || is_fitting_flag(flag))
-                    && facility.is_none() {
+                    && (facility.is_none() && sma.is_none() || source_fitting && active_ship != Some(item.location_id)
+                        || is_fitting_flag(flag) && active_ship != Some(location)
+                        || sma.is_some() && crate::services::crimewatch::weapons_timer(char_id).is_some()) {
                     return Err(notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION));
                 }
                 if custody == Custody::TakeSubtree && item.location_id == location && item.flag_id == flag {
@@ -560,7 +565,13 @@ pub(crate) async fn move_item(
                 };
                 for (root, system, before) in empty_before {
                     if let Some(row) = infinity_storage::dao::items::loot_rights::root(tx, root).await.map_err(db_err)? {
-                        if row.empty != before { outbox.operation(MoveEffect::DebrisEmpty { system, root, empty: row.empty }); }
+                        if row.type_id == infinity_sde::planetary::TYPE_LAUNCH_CONTAINER {
+                            if row.empty && crate::space::planetary_launch::collect(tx, outbox, root, char_id, system).await? {
+                                outbox.operation(MoveEffect::LaunchCollected { system, root });
+                            }
+                        } else if row.empty != before {
+                            outbox.operation(MoveEffect::DebrisEmpty { system, root, empty: row.empty });
+                        }
                     }
                 }
                 if let Some(audience) = audience.as_ref().filter(|_| !compressed) {

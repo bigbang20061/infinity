@@ -302,13 +302,13 @@ pub fn build(config: &LuaConfig, resources: &host::Resources, catalogue: &super:
         host::register(&lua, &env, &script, &settings, resources)?;
         let open = Arc::new(AtomicBool::new(true));
         super::content::install_data(&lua, &env, bundle.clone(), open.clone())?;
-        let bytes = if matches!(script.as_str(), "sovereignty_content" | "ship_adaption_mgr" | "sovereignty_indices" | "fighter_mgr" | "auto_killmarks" | "industrial_invulnerability" | "ship_loss" | "exploration_dungeons" | "mercenary_dens" | "mercenary_activities") {
+        let bytes = if matches!(script.as_str(), "ess" | "fw_complexes" | "planetary" | "sovereignty_content" | "ship_adaption_mgr" | "sovereignty_indices" | "fighter_mgr" | "auto_killmarks" | "industrial_invulnerability" | "ship_loss" | "exploration_dungeons" | "mercenary_dens" | "mercenary_activities") {
             super::content::bytes(&root, &format!("{script}.lua"), config.data_file_limit_bytes)?
         } else {
             std::fs::read(&path)?
         };
         register_claims(&lua, &env, claims.clone(), script.clone(), open.clone())?;
-        super::content::registration::register(&lua, &env.get("register")?, definitions.clone(), open.clone(), &root, &script, if matches!(script.as_str(), "sovereignty_content" | "ship_adaption_mgr" | "sovereignty_indices" | "fighter_mgr" | "auto_killmarks" | "industrial_invulnerability" | "ship_loss" | "exploration_dungeons" | "sov_upgrades" | "mercenary_dens" | "mercenary_activities") { bytes.clone() } else { Vec::new() }, config, bundle.clone(), resources.sde.clone(), canonical.clone())?;
+        super::content::registration::register(&lua, &env.get("register")?, definitions.clone(), open.clone(), &root, &script, if matches!(script.as_str(), "ess" | "fw_complexes" | "planetary" | "sovereignty_content" | "ship_adaption_mgr" | "sovereignty_indices" | "fighter_mgr" | "auto_killmarks" | "industrial_invulnerability" | "ship_loss" | "exploration_dungeons" | "sov_upgrades" | "mercenary_dens" | "mercenary_activities") { bytes.clone() } else { Vec::new() }, config, bundle.clone(), resources.sde.clone(), canonical.clone())?;
         let result = (|| -> Result<()> {
             let bytes = &bytes;
             let function = lua.load(bytes.as_slice()).set_name(path.to_string_lossy()).set_mode(ChunkMode::Text).set_environment(env.clone()).into_function()?;
@@ -324,7 +324,7 @@ pub fn build(config: &LuaConfig, resources: &host::Resources, catalogue: &super:
         infinity_core::poison::lock_or_exit(claims.lock()).scripts.push(script);
     }
     let claims = std::mem::take(&mut *infinity_core::poison::lock_or_exit(claims.lock()));
-    let authored_claim = |handler: &Handler| matches!(handler.script.as_str(), "auto_killmarks" | "ship_loss" | "exploration_dungeons");
+    let authored_claim = |handler: &Handler| matches!(handler.script.as_str(), "ess" | "fw_complexes" | "planetary" | "auto_killmarks" | "ship_loss" | "exploration_dungeons");
     anyhow::ensure!(!claims.rpc.values().any(authored_claim) && !claims.gateway.values().any(authored_claim)
         && !claims.intercepts.values().any(authored_claim) && !claims.commands.values().any(|c| authored_claim(&c.handler))
         && !claims.events.values().flatten().any(authored_claim) && !claims.ticks.iter().any(|t| authored_claim(&t.handler)),

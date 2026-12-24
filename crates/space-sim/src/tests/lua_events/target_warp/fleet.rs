@@ -1,4 +1,5 @@
 //! Fleet warp acceptance through real fleet RPCs, actor physics and the shared Lua observer.
+//! The remote destination is an always-present static station, not an invisible off-grid ship.
 
 use std::{future::Future, sync::Arc, time::Duration};
 use crate::{client::Client, services::{self}}; use infinity_service::call::Call;
@@ -32,14 +33,15 @@ pub(super) async fn run(ctx: &super::super::Context) {
     let mut work = Box::pin(async {
         let cursor = ctx.events().await.len();
         let cfg = Arc::new(infinity_config::Config::default());
-        let hub = crate::chat::Hub::new(&cfg.chat.domain, db.clone(), world.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_type = ctx.resources.sde.types.iter()
+            .find(|kind| kind.group_id.map(i64::from) == Some(infinity_core::consts::GROUP_STATION))
+            .expect("SDE station type").type_id;
         for (index, &(account, character, ship)) in fixtures.iter().enumerate() {
-            let peer = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
-            let (stream, address) = listener.accept().await.unwrap();
             let login = crate::handshake::Login { user_id: account, user_name: format!("fleet-event-{account}"), role: 0, client_id: ship, session_id: character, language_id: "EN".into() };
-            let mut client = Client::new(infinity_wire::conn::Conn::new(stream, address), cfg.clone(), db.clone(), ctx.resources.sde.clone(), hub.clone(), world.clone(), login);
-            client.change_session(vec![("charid", Value::Int(character)), ("shipid", Value::Int(ship)), ("corpid", Value::Int(1)), ("solarsystemid", Value::Int(system)), ("solarsystemid2", Value::Int(system))]);
+            let (_listener, peer, mut client) = crate::services::tests::connected_client(
+                db.clone(), ctx.resources.sde.clone(), world.clone(), cfg.clone(), login,
+            ).await;
+            client.change_session(vec![("userid", Value::Int(account)), ("charid", Value::Int(character)), ("shipid", Value::Int(ship)), ("corpid", Value::Int(1)), ("solarsystemid", Value::Int(system)), ("solarsystemid2", Value::Int(system))]);
             clients.push(client);
             peers.push(peer);
             // Start separated and aligned to exercise a sustained physical warp.
@@ -51,7 +53,11 @@ pub(super) async fn run(ctx: &super::super::Context) {
             world.with(system, move |s| prepared.install(s, |s, ball| s.add_ship(ball))).await.unwrap();
             world.observe(system, ship, ship, clients.last().unwrap().destiny_tx.clone()).await.unwrap();
         }
-        world.add_ship(system, super::ball(target, ty, None, 1_000_000_000.0)).await.unwrap();
+        let mut destination = super::ball(target, target_type, None, 1_000_000_000.0);
+        destination.mode = crate::space::MODE_RIGID;
+        destination.free = false;
+        destination.global = true;
+        world.add_ship(system, destination).await.unwrap();
         rpc(&mut clients[0], "fleetObjectHandler", "CreateFleet", &[], &Value::None, None).await.unwrap();
         let id = clients[0].bound.values().find_map(|(service, value)| (service == "fleetObjectHandler").then(|| value.as_int()).flatten()).unwrap();
         fleet_id = Some(id);
@@ -62,10 +68,20 @@ pub(super) async fn run(ctx: &super::super::Context) {
             let init = rpc(client, "fleetObjectHandler", "GetInitState", &[], &Value::None, Some(id)).await.unwrap();
             assert_eq!(infinity_service::values::value_field(&init, "fleetID"), Some(&Value::Int(id)));
         }
+        let commander = fixtures[0].1;
+        assert!(world.with(system, move |s| s.visible_to(commander, target)).await.unwrap(),
+            "item warp needs a destination visible to the commander");
         let args = [Value::str("item"), Value::Int(target)];
         let kwargs = Value::dict([("fleet", Value::Bool(true))]);
         rpc(&mut clients[0], "beyonce", "CmdWarpToStuff", &args, &kwargs, None).await.unwrap();
         let ships = [fixtures[0].2, fixtures[1].2];
+        assert!(world.after(system, infinity_core::time::seconds_to_ms(1.0)).await);
+        for ship in ships {
+            let ball = world.ball(system, ship).await.unwrap();
+            assert_eq!(ball.mode, crate::space::MODE_WARP, "fleet member warp was not admitted: ship={ship}, effect_stamp={}", ball.effect_stamp);
+            assert!(ball.goto[0] > ball.pos[0], "accepted fleet warp must aim at the destination");
+            assert!(ball.warp.factor > 0, "accepted fleet warp must retain its fitted speed");
+        }
         let mut seen = [false; 2];
         tokio::time::timeout(Duration::from_secs(120), async {
             loop {

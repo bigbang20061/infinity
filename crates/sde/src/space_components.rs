@@ -1,7 +1,7 @@
-//! Mobile deployable, skyhook and mercenary-den components from `sde_native.spacecomponentsbytype`.
+//! Mobile deployable, ESS, skyhook and mercenary-den components from `sde_native.spacecomponentsbytype`.
 //! Client readers include `spacecomponents/common/helper.py`; the decay component
 //! enables interaction extensions and does not itself deploy, activate or scoop.
-//! The unpublished reagent silo is loaded as a skyhook-owned entity; unrelated types and runtime state are not loaded.
+//! The owned silo and ESS are loaded independently of deployable groups; runtime state is not loaded.
 use anyhow::{ensure, Context};
 use infinity_core::consts::{dogma::{ATTR_CAPACITY, ATTR_DISALLOW_IN_EMPIRE_SPACE, ATTR_WARP_SCRAMBLE_RANGE, EFFECT_ANCHOR_DROP, EFFECT_ANCHOR_LIFT}, CATEGORY_DEPLOYABLE, GROUP_MOBILE_HOMES};
 use serde_json::Value;
@@ -13,6 +13,7 @@ pub mod cyno;
 pub mod skyhooks;
 pub mod mercenary_dens;
 pub mod remaining;
+pub mod ess;
 
 /// SDE inventory group Mobile Warp Disruptor.
 const GROUP_MOBILE_WARP_DISRUPTOR: i32 = 361;
@@ -73,10 +74,11 @@ pub struct SpaceComponents {
     skyhook: BTreeMap<i32, skyhooks::SkyhookDefinition>,
     silo: BTreeMap<i32, skyhooks::SiloDefinition>,
     mercenary_den: BTreeMap<i32, mercenary_dens::EmitAttackDefinition>,
+    ess: BTreeMap<i32, ess::EssDefinition>,
 }
 
 impl SpaceComponents {
-    /// Targeted startup reads of published deployables and the owned silo.
+    /// Targeted startup reads of published deployables, the owned silo and ESS.
     pub fn component_types(types: &Types) -> impl Iterator<Item = &super::types::TypeData> {
         [GROUP_MOBILE_WARP_DISRUPTOR, GROUP_MOBILE_HOMES, tractor::GROUP_MOBILE_TRACTOR_UNIT, cyno::GROUP_MOBILE_CYNOSURAL_BEACON, cyno::GROUP_MOBILE_CYNOSURAL_INHIBITOR,
             infinity_core::consts::deployables::GROUP_MOBILE_MICRO_JUMP_UNIT, infinity_core::consts::deployables::GROUP_MOBILE_SCAN_INHIBITOR,
@@ -84,6 +86,7 @@ impl SpaceComponents {
             .into_iter().flat_map(move |group| types.iter().filter(move |ty| ty.group_id == Some(group) && ty.published == Some(true)))
             .chain(types.iter().filter(|ty| ty.type_id == skyhooks::TYPE_REAGENT_SILO || (ty.type_id == skyhooks::TYPE_SKYHOOK && ty.published == Some(true))))
             .chain(types.iter().filter(|ty| ty.group_id == Some(infinity_core::consts::mercenary_dens::GROUP_MERCENARY_DEN) && ty.published == Some(true)))
+            .chain(types.iter().filter(|ty| ty.type_id == infinity_core::consts::TYPE_ESS))
     }
 
     /// Startup initialization only; publication follows all row validation.
@@ -97,6 +100,7 @@ impl SpaceComponents {
             ComponentDefinition::Skyhook(row) => { self.skyhook.insert(type_id, row); }
             ComponentDefinition::Silo(row) => { self.silo.insert(type_id, row); }
             ComponentDefinition::MercenaryDen(row) => { self.mercenary_den.insert(type_id, row); }
+            ComponentDefinition::Ess(row) => { self.ess.insert(type_id, row); }
         }
     }
 
@@ -110,6 +114,7 @@ impl SpaceComponents {
     pub fn skyhook(&self, type_id: i32) -> Option<&skyhooks::SkyhookDefinition> { self.skyhook.get(&type_id) }
     pub fn silo(&self, type_id: i32) -> Option<&skyhooks::SiloDefinition> { self.silo.get(&type_id) }
     pub fn mercenary_den(&self, type_id: i32) -> Option<&mercenary_dens::EmitAttackDefinition> { self.mercenary_den.get(&type_id) }
+    pub fn ess(&self, type_id: i32) -> Option<&ess::EssDefinition> { self.ess.get(&type_id) }
     pub fn link_type_lists(&self) -> impl Iterator<Item = i64> + '_ { self.silo.values().map(|row| row.ship_type_list) }
     pub fn cargo_capacity(&self, type_id: i32) -> Option<f64> {
         self.depot(type_id).map(|row| row.cargo_capacity_m3)
@@ -127,12 +132,14 @@ pub enum ComponentDefinition {
     Skyhook(skyhooks::SkyhookDefinition),
     Silo(skyhooks::SiloDefinition),
     MercenaryDen(mercenary_dens::EmitAttackDefinition),
+    Ess(ess::EssDefinition),
 }
 
 impl ComponentDefinition {
     pub fn from_rows(rows: Vec<ComponentRow>, ty: &super::types::TypeData) -> anyhow::Result<Self> {
         let type_id = ty.type_id;
         let data = component_data(rows, type_id)?;
+        if type_id == infinity_core::consts::TYPE_ESS { return Ok(Self::Ess(ess::definition(&data)?)); }
         if type_id == skyhooks::TYPE_SKYHOOK { return Ok(Self::Skyhook(skyhooks::skyhook(ty, &data)?)); }
         if type_id == skyhooks::TYPE_REAGENT_SILO { return Ok(Self::Silo(skyhooks::silo(&data)?)); }
         if ty.group_id == Some(infinity_core::consts::mercenary_dens::GROUP_MERCENARY_DEN) {

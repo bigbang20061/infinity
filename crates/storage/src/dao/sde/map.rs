@@ -1,7 +1,9 @@
 //! Startup projections of SDE map, station, and native station restriction tables.
 //! Client consumers include `eve/client/script/remote/michelle.py:491-532`,
 //! `eve/client/script/parklife/autopilot.py:260-261,329-332`, and
-//! `evestations/standingsrestriction.py`. Unused map fields are not loaded.
+//! `evestations/standingsrestriction.py`. Native `systems.disable` augments the
+//! typed map rows without filtering them; missing data stays unknown. Unused map
+//! fields are not loaded.
 
 use crate::Executor;
 use infinity_sde::map::{SolarSystem, Region, Constellation, Stargate, Station, Celestial};
@@ -18,6 +20,7 @@ fn system_from_row(row: &Row) -> SolarSystem {
         region_id: row.get("region_id"),
         faction_id: row.get("faction_id"),
         security: row.get("security"),
+        disabled: row.get("disabled"),
         x: row.get("x"),
         y: row.get("y"),
         z: row.get("z"),
@@ -89,7 +92,9 @@ pub async fn station_standing_restrictions(ex: &(impl Executor + ?Sized)) -> Res
 }
 
 pub async fn systems(ex: &(impl Executor + ?Sized)) -> Result<Vec<SolarSystem>, crate::Error> {
-    Ok(ex.query("SELECT solar_system_id::bigint, name, constellation_id::bigint, region_id::bigint, faction_id::bigint, security::float8, x::float8, y::float8, z::float8 FROM sde.map_solar_systems ORDER BY solar_system_id", &[]).await?.iter().map(system_from_row).collect())
+    // Native keys are text with a non-unique index. A scalar subquery preserves
+    // typed rows and rejects duplicate source keys rather than multiplying rows.
+    Ok(ex.query("SELECT s.solar_system_id::bigint, s.name, s.constellation_id::bigint, s.region_id::bigint, s.faction_id::bigint, s.security::float8, s.x::float8, s.y::float8, s.z::float8, (SELECT (n.data->>'disable')::boolean FROM sde_native.systems n WHERE n.key = s.solar_system_id::text) AS disabled FROM sde.map_solar_systems s ORDER BY s.solar_system_id", &[]).await?.iter().map(system_from_row).collect())
 }
 pub async fn regions(ex: &(impl Executor + ?Sized)) -> Result<Vec<Region>, crate::Error> {
     Ok(ex.query("SELECT region_id::bigint, wormhole_class_id::bigint, nebula_id::bigint FROM sde.map_regions ORDER BY region_id", &[]).await?.iter().map(region_from_row).collect())

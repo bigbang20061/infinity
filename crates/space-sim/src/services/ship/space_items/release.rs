@@ -201,6 +201,14 @@ async fn run(db: Db, world: Arc<World>, sde: Arc<infinity_sde::Sde>, current: Cu
                     let deployment = space_items::next_deployment_id(tx).await.map_err(db_err)?;
                     let state = super::super::deployables::cargo::create_root(tx, id, deployment, KIND_PHYSICAL, system,
                         born, expires, seconds, &namespace, &version, delay).await?;
+                    if actual.singleton || id != actual.item_id {
+                        infinity_storage::dao::items::facwar::copy_root(tx, actual.item_id, id).await.map_err(db_err)?;
+                    } else {
+                        let faction = if infinity_service::corporation::is_player_corp(moved.owner_id) {
+                            infinity_social::facwar::organizations::effective_faction_in(tx, moved.owner_id).await?
+                        } else { infinity_social::facwar::membership::resolve_in(tx, moved.owner_id).await?.faction_id };
+                        infinity_storage::dao::items::facwar::capture(tx, id, faction).await.map_err(db_err)?;
+                    }
                     // A formerly collected box can retain its own sharing tuple.
                     // Never replace it with the unrelated parent's rights.
                     if infinity_storage::dao::items::loot_rights::get(tx, id).await.map_err(db_err)?.is_none() {

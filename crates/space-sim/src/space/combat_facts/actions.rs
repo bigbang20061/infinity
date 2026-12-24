@@ -1,7 +1,8 @@
 //! Fixed-capacity controlled-player action slots sharing the combat fact key budget.
 //! Only checkpoint conversion allocates DTOs; actor admission precedes effects.
-//! Each reserved target commits once with all layers; raw binary64 bits retain
-//! exact action amounts without duplicating the aggregate's fixed-word sums.
+//! Each reserved target commits once. HP actions retain all three layers;
+//! capacitor and electronic results use the first scalar slot and zero the rest.
+//! Raw binary64 bits preserve amounts until checkpoint DTO conversion.
 use super::*;
 use crate::lua::events::combat::{CombatAction, CombatActionKind};
 
@@ -70,7 +71,7 @@ impl CapturedFacts {
                 event: GameEvent::CombatActionsApplied {
                     char_id: source.actor, context: source.context, source: source.entity, target: key.target,
                     module_id: source.module_id, weapon_type_id: source.weapon_type_id, effect_id: source.effect_id,
-                    action_kind: match key.kind { Kind::Damage => CombatActionKind::Damage, Kind::RemoteRepair => CombatActionKind::RemoteRepair },
+                    action_kind: match key.kind { Kind::Damage => CombatActionKind::Damage, Kind::RemoteRepair => CombatActionKind::RemoteRepair, Kind::Effect(kind) => kind },
                     slice: key.slice, qualification_epoch: key.epoch, boundary_at: key.boundary_at, actions: group.actions.clone(),
                 },
             }
@@ -78,3 +79,24 @@ impl CapturedFacts {
     }
 }
 use crate::lua::events::GameEvent;
+
+impl crate::space::System {
+    /// Reserve the existing action budget before a non-HP effect changes state.
+    /// `replay_owned` is false only when the same projection's interval owner
+    /// claims and finishes the native attempt; its action still reserves capacity.
+    pub(crate) fn reserve_effect_action(&mut self, mut source: CombatSource, target: i64, kind: CombatActionKind, replay_owned: bool)
+        -> Result<reservation::Reservation<'static>, Refusal> {
+        source.context.origin = source.context.origin.combine(self.combat_fact_origin(target));
+        let target = self.combat_entity(target).ok_or(Refusal::Invalid)?;
+        let at = self.combat_fact_time();
+        self.combat_facts.as_mut().ok_or(Refusal::Invalid)?.reserve_effect(source, &target, kind, at, replay_owned)
+    }
+
+    /// Scalar result slot: accepted capacitor or one successful electronic effect.
+    /// Zero releases the reservation without creating a success.
+    pub(crate) fn finish_effect_action(&mut self, mut reservation: reservation::Reservation<'static>, amount: f64) {
+        let facts = self.combat_facts.as_mut().expect("reserved combat ledger");
+        facts.commit_effect(&mut reservation, amount).expect("finite accepted effect result");
+        facts.release(reservation);
+    }
+}

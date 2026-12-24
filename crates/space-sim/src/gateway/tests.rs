@@ -51,3 +51,12 @@ pub(crate) fn decode_notice(frame: &[u8]) -> (protocol::Notice, prost_reflect::D
     let decoded = prost_reflect::DynamicMessage::decode(descriptor, payload.value.as_slice()).unwrap();
     (notice, decoded)
 }
+
+#[cfg(any(feature = "tests-gateway", feature = "tests-content", feature = "tests-ships"))]
+pub(crate) fn capture_achievement(record: serde_json::Value) {
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("INFINITY_ACHIEVEMENT_CAPTURE") {
+        let mut file = std::fs::OpenOptions::new().append(true).create(true).open(path).unwrap();
+        writeln!(file, "{record}").unwrap();
+    }
+}

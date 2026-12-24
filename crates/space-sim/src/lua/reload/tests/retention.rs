@@ -166,7 +166,7 @@ async fn retained_packages_and_admission_follow_publication() {
         // production publish transaction and the same publication block the
         // host itself runs, so the committed activation is invisible to the
         // catalogue until install runs.
-        let _guard = policies.reload.lock().await;
+        let _guard = policies.reload.as_ref().expect("enabled host retains its real reload guard").lock().await;
         write_version(&v3, "1202");
         let candidate = Arc::new(vm::build(&config, &resources, restarted.catalogue()).unwrap());
         let appended = publish(&resources, &candidate, restarted.catalogue(), &[], &config, infinity_core::time::filetime_now()).await.unwrap();

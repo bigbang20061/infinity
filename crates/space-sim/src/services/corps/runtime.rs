@@ -11,6 +11,9 @@ impl<X: Send> GovernanceEffects for Outbox<X> {
         let source = crate::db::outbox::SourceKey::canonical("CorporationJoined", format_args!("{corporation_id}:{char_id}:{source_id}"), source_id);
         self.event_from(source, crate::lua::events::GameEvent::CorporationJoined { char_id, corporation_id, occurred_at });
     }
+    fn corporation_faction(&mut self, corporation: i64, faction: Option<i64>) {
+        Outbox::corporation_faction(self, corporation, faction);
+    }
     async fn invalidate_sources(&mut self, ex: &(impl Executor + ?Sized), characters: &[i64]) -> Result<(), CallError> {
         crate::services::sovereignty::invalidate_sources(ex, self, characters).await
     }

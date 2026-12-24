@@ -109,7 +109,7 @@ async fn activation_requires_adapter_capability_but_retained_content_reopens() {
         let mut value = original.clone();
         value["ordinary"][0]["method"] = json!({"kind":kind,"entries":[{"faction":{"kind":"any"},"system":{"kind":"any"},"archetype":{"kind":"any"}}]});
         assert!(parse(&value, ValidationContext::Retained).is_ok());
-        assert!(parse(&value, ValidationContext::Activation(&sde)).unwrap_err().to_string().contains("daily source unavailable"));
+        assert!(parse(&value, ValidationContext::Activation(&sde)).is_ok());
     }
     let mut value = original.clone();
     value["ordinary"][0]["method"] = value["bonus"]["method"].clone();

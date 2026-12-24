@@ -2,7 +2,8 @@
 //! fields-and-deployables, ship clone bay and industrial-invulnerability content captured per Lua generation.
 //! Adaptation and index data come from a validated deployment bundle; daily,
 //! killmark and clone bay data is authored JSON. Retained daily packages preserve
-//! references validated at activation across SDE changes.
+//! references validated at activation across SDE changes. ESS and faction-warfare
+//! scenes use the same authenticated retained-package lifecycle.
 //! Gateway handlers, progress settlement, node and mission gameplay are not implemented here.
 
 pub(crate) mod adaption;
@@ -18,6 +19,9 @@ pub(crate) mod daily_goals;
 pub(crate) mod fields_deployables;
 pub(crate) mod industrial_invulnerability;
 pub(crate) mod exploration_dungeons;
+pub(crate) mod ess;
+pub(crate) mod fw_complexes;
+pub(crate) mod planetary;
 pub(crate) mod killmarks;
 pub(crate) mod legacy_achievements;
 pub mod ship_loss;
@@ -47,8 +51,9 @@ pub(crate) use policy::{PolicyInput, PolicyPlan, Rule};
 
 /// Server-defined identity of the closed sovereignty policy compiler.
 const COMPILER_IDENTITY: &str = "sovereignty-policy-v1";
-/// Server-defined identity of the adaptation catalogue compiler.
-const ADAPTION_COMPILER_IDENTITY: &str = "ship-adaption-chip-v1";
+/// Separate compiler identities preserve historical chip-only package fingerprints.
+const LEGACY_ADAPTION_COMPILER_IDENTITY: &str = "ship-adaption-chip-v1";
+const ADAPTION_COMPILER_IDENTITY: &str = "ship-adaption-nodes-v1";
 const DAILY_GOALS_COMPILER_IDENTITY: &str = "daily-goals-policy-v1";
 /// Server-defined identity of the closed development-index policy compiler.
 const INDICES_COMPILER_IDENTITY: &str = "sovereignty-indices-v1";
@@ -83,6 +88,9 @@ enum PackageDomain {
     ExplorationDungeons(Arc<exploration_dungeons::Definitions>),
     SovInfrastructure(Arc<sov_infrastructure::Definitions>),
     Skyhooks(Arc<skyhooks::Policy>),
+    Ess(Arc<ess::Policy>),
+    FwComplexes(Arc<fw_complexes::Definitions>),
+    Planetary,
     Workforce(Arc<workforce::Policy>),
     SovUpgrades(Arc<sov_upgrades::Definitions>),
     MercenaryDens(Arc<mercenary_dens::Policy>),
@@ -128,6 +136,15 @@ pub(super) fn check_compatible(previous: &ContentDefinitions, next: &ContentDefi
     }
     if previous.packages.contains_key(skyhooks::NAMESPACE) {
         anyhow::ensure!(next.packages.contains_key(skyhooks::NAMESPACE), "skyhook policy was removed");
+    }
+    if previous.packages.contains_key(ess::NAMESPACE) {
+        anyhow::ensure!(next.packages.contains_key(ess::NAMESPACE), "ESS policy was removed");
+    }
+    if previous.packages.contains_key(planetary::NAMESPACE) {
+        anyhow::ensure!(next.packages.contains_key(planetary::NAMESPACE), "planetary policy was removed");
+    }
+    if previous.packages.contains_key(fw_complexes::NAMESPACE) {
+        anyhow::ensure!(next.packages.contains_key(fw_complexes::NAMESPACE), "faction-warfare complex definitions were removed");
     }
     if previous.packages.contains_key(workforce::NAMESPACE) {
         anyhow::ensure!(next.packages.contains_key(workforce::NAMESPACE), "workforce policy was removed");
@@ -256,6 +273,12 @@ impl PinnedPolicy {
     pub(crate) fn skyhooks(&self) -> Option<&Arc<skyhooks::Policy>> {
         match &self.package.domain { PackageDomain::Skyhooks(policy) => Some(policy), _ => None }
     }
+    pub(crate) fn ess(&self) -> Option<&Arc<ess::Policy>> {
+        match &self.package.domain { PackageDomain::Ess(policy) => Some(policy), _ => None }
+    }
+    pub(crate) fn fw_complexes(&self) -> Option<&Arc<fw_complexes::Definitions>> {
+        match &self.package.domain { PackageDomain::FwComplexes(definitions) => Some(definitions), _ => None }
+    }
     pub(crate) fn workforce(&self) -> Option<&Arc<workforce::Policy>> {
         match &self.package.domain { PackageDomain::Workforce(policy) => Some(policy), _ => None }
     }
@@ -282,7 +305,7 @@ impl PinnedPolicy {
     }
 
     pub(crate) fn run_adaption<T: mlua::UserData + Send + Sync + 'static>(&self, operation: &str, input: T, deadline: std::time::Instant) -> Result<Value, CallError> {
-        if self.adaption().is_none() || !["InjectChips", "ChipExchange"].contains(&operation) {
+        if self.adaption().is_none() || !["InjectChips", "ChipExchange", "UnlockNode", "AssignMission", "FinishMission"].contains(&operation) {
             return Err(db_err(anyhow::anyhow!("unsupported adaptation policy operation")));
         }
         let input = Value::UserData(self.registry.lua.create_userdata(input).map_err(db_err)?);
@@ -324,7 +347,7 @@ impl PinnedPolicy {
     /// Rebuilds a retained package from the catalogue's shared row; the
     /// catalogue's decoded adaptation build is reused, never decoded twice.
     pub(super) fn reopen(registry: Arc<Registry>, row: Arc<pack::PackageData>, adaption: Option<Arc<adaption::Definitions>>, config: &LuaConfig, sde: &infinity_sde::Sde) -> Result<Self, CallError> {
-        let expected = compiler(&row.namespace).map_err(db_err)?;
+        let expected = row_compiler(&row).map_err(db_err)?;
         if row.schema_version != 1 || row.compiler_identity != expected {
             return Err(db_err(anyhow::anyhow!("retained authored policy unavailable or incompatible")));
         }
@@ -341,12 +364,23 @@ fn compiler(namespace: &str) -> anyhow::Result<&'static str> {
     if namespace == exploration_dungeons::NAMESPACE { return Ok(exploration_dungeons::COMPILER_IDENTITY); }
     if namespace == sov_infrastructure::NAMESPACE { return Ok(sov_infrastructure::COMPILER_IDENTITY); }
     if namespace == skyhooks::NAMESPACE { return Ok(skyhooks::COMPILER_IDENTITY); }
+    if namespace == ess::NAMESPACE { return Ok(ess::COMPILER_IDENTITY); }
+    if namespace == planetary::NAMESPACE { return Ok(planetary::VERSION); }
+    if namespace == fw_complexes::NAMESPACE { return Ok(fw_complexes::COMPILER_IDENTITY); }
     if namespace == workforce::NAMESPACE { return Ok(workforce::COMPILER_IDENTITY); }
     if namespace == sov_upgrades::NAMESPACE { return Ok(sov_upgrades::COMPILER_IDENTITY); }
     if namespace == mercenary_dens::NAMESPACE { return Ok(mercenary_dens::COMPILER_IDENTITY); }
     if namespace == mercenary_activities::NAMESPACE { return Ok(mercenary_activities::COMPILER_IDENTITY); }
     match namespace { alliance_governance::NAMESPACE => Ok(alliance_governance::COMPILER_IDENTITY), "sovereignty" => Ok(COMPILER_IDENTITY), "ship_adaption" => Ok(ADAPTION_COMPILER_IDENTITY), "daily_goals" => Ok(DAILY_GOALS_COMPILER_IDENTITY), indices::NAMESPACE => Ok(INDICES_COMPILER_IDENTITY), fields_deployables::NAMESPACE => Ok(FIELDS_DEPLOYABLES_COMPILER_IDENTITY), killmarks::NAMESPACE => Ok(killmarks::COMPILER_IDENTITY), clone_bays::NAMESPACE => Ok(CLONE_BAYS_COMPILER_IDENTITY), industrial_invulnerability::NAMESPACE => Ok(INDUSTRIAL_INVULNERABILITY_COMPILER_IDENTITY), ship_loss::NAMESPACE => Ok(ship_loss::COMPILER_IDENTITY), fighters::NAMESPACE => Ok(FIGHTERS_COMPILER_IDENTITY), _ => anyhow::bail!("unsupported content namespace") }
 }
+fn row_compiler(row: &pack::PackageData) -> anyhow::Result<&'static str> {
+    if row.namespace == "ship_adaption" && row.compiler_identity == LEGACY_ADAPTION_COMPILER_IDENTITY
+        && row.version.starts_with("2/") {
+        return Ok(LEGACY_ADAPTION_COMPILER_IDENTITY);
+    }
+    compiler(&row.namespace)
+}
+
 
 pub(super) fn messages(lua: &Lua, source: &[u8], config: &LuaConfig) -> mlua::Result<std::collections::BTreeMap<String, String>> {
     let source = std::str::from_utf8(source).map_err(mlua::Error::external)?;
@@ -373,7 +407,7 @@ fn run_adaption(lua: &Lua, source: &[u8], config: &LuaConfig, operation: Option<
 {source}
         end)()
         if type(exports) ~= 'table' or type(exports.InjectChips) ~= 'function' or type(exports.ChipExchange) ~= 'function' then error('invalid adaptation exports') end
-        for key in pairs(exports) do if key ~= 'InjectChips' and key ~= 'ChipExchange' then error('unknown adaptation export') end end
+        for key, value in pairs(exports) do if (key ~= 'InjectChips' and key ~= 'ChipExchange' and key ~= 'UnlockNode' and key ~= 'AssignMission' and key ~= 'FinishMission') or type(value) ~= 'function' then error('unknown adaptation export') end end
         if operation == nil then return true end
         return exports[operation](input)
     "#);
@@ -391,10 +425,11 @@ fn fingerprint(compiler: &str, namespace: &str, version: &str, registration: &[u
 
 /// Decodes the authenticated frozen catalogue without interpreting a later SDE.
 pub(crate) fn decode_retained_adaption(row: &pack::PackageData, config: &LuaConfig) -> anyhow::Result<adaption::Definitions> {
-    anyhow::ensure!(row.namespace == "ship_adaption" && row.schema_version == 1 && row.compiler_identity == ADAPTION_COMPILER_IDENTITY, "incompatible retained adaptation package");
+    anyhow::ensure!(row.namespace == "ship_adaption" && row.schema_version == 1 && row.compiler_identity == row_compiler(row)?, "incompatible retained adaptation package");
     let maximum = config.data_file_limit_bytes.checked_mul(RETAINED_SIZE_FACTOR).ok_or_else(|| anyhow::anyhow!("invalid content limit"))?;
     anyhow::ensure!(row.data.len() <= maximum, "adaptation package exceeds size limit");
     let mut retained: AdaptionData = serde_json::from_slice(&row.data)?;
+    anyhow::ensure!((row.compiler_identity == LEGACY_ADAPTION_COMPILER_IDENTITY) == retained.catalogue.catalogue().is_none(), "adaptation compiler/catalogue mismatch");
     anyhow::ensure!(retained.messages_source.len() <= config.data_file_limit_bytes && retained.messages.len() <= MESSAGE_CATALOGUE_LIMIT && retained.messages.iter().all(|(k, v)| !k.is_empty() && k.len() <= MESSAGE_CATALOGUE_LIMIT && !v.is_empty() && v.len() <= config.data_file_limit_bytes), "invalid retained messages");
     retained.bundle.validate(config.data_file_limit_bytes)?;
     anyhow::ensure!(row.version.ends_with(&format!("/{}", retained.bundle.manifest_hash())), "adaptation version digest mismatch");
@@ -404,7 +439,7 @@ pub(crate) fn decode_retained_adaption(row: &pack::PackageData, config: &LuaConf
 /// Canonical stored identity for one package, with the compiler identity and
 /// content digest stamped into the row the package shares with the catalogue.
 pub(super) fn package_row(namespace: String, version: String, registration: Vec<u8>, source: Vec<u8>, data: Vec<u8>) -> mlua::Result<Arc<pack::PackageData>> {
-    let compiler = compiler(&namespace).map_err(|e| mlua::Error::runtime(e.to_string()))?;
+    let compiler = if namespace == "ship_adaption" && version.starts_with("2/") { LEGACY_ADAPTION_COMPILER_IDENTITY } else { compiler(&namespace).map_err(|e| mlua::Error::runtime(e.to_string()))? };
     let fingerprint = fingerprint(compiler, &namespace, &version, &registration, &source, &data);
     Ok(Arc::new(pack::PackageData { identity: infinity_storage::dao::lua_content::PackageRow { namespace, version, schema_version: 1, compiler_identity: compiler.to_owned(), fingerprint: fingerprint.to_vec() }, registration, source, data }))
 }
@@ -412,11 +447,11 @@ pub(super) fn package_row(namespace: String, version: String, registration: Vec<
 /// Rust-only validation of a stored row when the VM-free build does not apply:
 /// compiler identity, schema, size bounds and the recorded content digest.
 pub(super) fn verify_row(row: &pack::PackageData, data_file_limit_bytes: usize) -> anyhow::Result<()> {
-    let compiler = compiler(&row.namespace)?;
+    let compiler = row_compiler(row)?;
     anyhow::ensure!(row.schema_version == 1 && row.compiler_identity == compiler, "incompatible retained package");
     anyhow::ensure!(row.fingerprint.len() == 32, "invalid retained package fingerprint");
     anyhow::ensure!(!row.version.is_empty() && row.registration.len() <= data_file_limit_bytes && row.source.len() <= data_file_limit_bytes, "invalid authored package identity or size");
-    let retained = matches!(row.namespace.as_str(), "ship_adaption" | "sovereignty_indices" | "ship_clone_bays" | industrial_invulnerability::NAMESPACE | fighters::NAMESPACE | exploration_dungeons::NAMESPACE | sov_infrastructure::NAMESPACE | abyssal::NAMESPACE);
+    let retained = matches!(row.namespace.as_str(), "ship_adaption" | "sovereignty_indices" | "ship_clone_bays" | industrial_invulnerability::NAMESPACE | fighters::NAMESPACE | exploration_dungeons::NAMESPACE | sov_infrastructure::NAMESPACE | abyssal::NAMESPACE | ess::NAMESPACE | fw_complexes::NAMESPACE | planetary::NAMESPACE);
     let maximum = data_file_limit_bytes.checked_mul(if retained { RETAINED_SIZE_FACTOR } else { 1 }).ok_or_else(|| anyhow::anyhow!("invalid content limit"))?;
     anyhow::ensure!(row.data.len() <= maximum, "retained package exceeds size limit");
     anyhow::ensure!(fingerprint(compiler, &row.namespace, &row.version, &row.registration, &row.source, &row.data).as_slice() == row.fingerprint.as_slice(), "retained package digest mismatch");
@@ -424,7 +459,7 @@ pub(super) fn verify_row(row: &pack::PackageData, data_file_limit_bytes: usize) 
 }
 
 fn build_package(lua: &Lua, row: Arc<pack::PackageData>, config: &LuaConfig, sde: &infinity_sde::Sde, daily_validation: daily_goals::model::ValidationContext<'_>, retained_adaption: Option<Arc<adaption::Definitions>>) -> mlua::Result<Package> {
-    let compiler = compiler(&row.namespace).map_err(|e| mlua::Error::runtime(e.to_string()))?;
+    let compiler = row_compiler(&row).map_err(|e| mlua::Error::runtime(e.to_string()))?;
     if row.version.is_empty() || [row.registration.len(), row.source.len()].into_iter().any(|n| n > config.data_file_limit_bytes) {
         return Err(mlua::Error::runtime("invalid authored package identity or size"));
     }
@@ -465,6 +500,22 @@ fn build_package(lua: &Lua, row: Arc<pack::PackageData>, config: &LuaConfig, sde
     } else if row.namespace == skyhooks::NAMESPACE {
         if row.data.len() > config.data_file_limit_bytes { return Err(mlua::Error::runtime("skyhook policy exceeds size limit")); }
         PackageDomain::Skyhooks(Arc::new(skyhooks::rebuild(lua, &row.source, &row.data, &row.version, config)?))
+    } else if row.namespace == ess::NAMESPACE {
+        let maximum = config.data_file_limit_bytes.checked_mul(RETAINED_SIZE_FACTOR).ok_or_else(|| mlua::Error::runtime("invalid content limit"))?;
+        if row.data.len() > maximum { return Err(mlua::Error::runtime("ESS policy exceeds size limit")); }
+        let policy = ess::rebuild(lua, &row.source, &row.data, &row.version, config)?;
+        if let daily_goals::model::ValidationContext::Activation(sde) = daily_validation {
+            ess::references(&policy, sde)?;
+        }
+        PackageDomain::Ess(Arc::new(policy))
+    } else if row.namespace == planetary::NAMESPACE {
+        planetary::compile(&row.source, &row.data, &row.version)?;
+        PackageDomain::Planetary
+    } else if row.namespace == fw_complexes::NAMESPACE {
+        let maximum = config.data_file_limit_bytes.checked_mul(RETAINED_SIZE_FACTOR).ok_or_else(|| mlua::Error::runtime("invalid content limit"))?;
+        if row.data.len() > maximum { return Err(mlua::Error::runtime("FW complex definitions exceed size limit")); }
+        let sde = match daily_validation { daily_goals::model::ValidationContext::Activation(sde) => Some(sde), daily_goals::model::ValidationContext::Retained => None };
+        PackageDomain::FwComplexes(Arc::new(fw_complexes::rebuild(lua, &row.source, &row.data, &row.version, config, sde)?))
     } else if row.namespace == sov_infrastructure::NAMESPACE {
         let maximum = config.data_file_limit_bytes.checked_mul(RETAINED_SIZE_FACTOR).ok_or_else(|| mlua::Error::runtime("invalid content limit"))?;
         if row.data.len() > maximum { return Err(mlua::Error::runtime("resource package exceeds size limit")); }
@@ -538,7 +589,11 @@ fn build_package(lua: &Lua, row: Arc<pack::PackageData>, config: &LuaConfig, sde
             Some(definitions) => definitions,
             None if matches!(daily_validation, daily_goals::model::ValidationContext::Retained) => Arc::new(retained.catalogue),
             None => {
-                let rebuilt = adaption::build(&retained.bundle, sde, texts).map_err(|e| mlua::Error::runtime(e.to_string()))?;
+                let rebuilt = if row.compiler_identity == LEGACY_ADAPTION_COMPILER_IDENTITY {
+                    adaption::build(&retained.bundle, sde, texts)
+                } else {
+                    adaption::build_complete(&retained.bundle, sde, texts, retained.catalogue.npc_ship_groups())
+                }.map_err(|e| mlua::Error::runtime(e.to_string()))?;
                 if rebuilt != retained.catalogue { return Err(mlua::Error::runtime("retained catalogue does not match bundle")); }
                 Arc::new(rebuilt)
             }
@@ -625,6 +680,8 @@ fn reuse(canonical: &CanonicalPackages, row: &pack::PackageData, sde: &infinity_
         PackageDomain::ExplorationDungeons(definitions) => exploration_dungeons::validate(definitions, Some(sde))?,
         PackageDomain::MercenaryDens(policy) => mercenary_dens::references(policy, sde)?,
         PackageDomain::MercenaryActivities(policy) => mercenary_activities::references(policy, sde)?,
+        PackageDomain::Ess(policy) => ess::references(policy, sde)?,
+        PackageDomain::FwComplexes(definitions) => fw_complexes::references(definitions, sde)?,
         _ => {}
     }
     Ok(Some(package.clone()))

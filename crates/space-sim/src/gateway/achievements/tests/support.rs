@@ -4,14 +4,8 @@ use prost_reflect::{DynamicMessage, ReflectMessage, Value as PV};
 use crate::{gateway::{Gateway, message::{child, message, named, set}, requests::handle_request, tests::{envelope, decode_notice}}, services::tests::fixture};
 use infinity_core::{consts::ROLE_QA, session::OnlineSession};
 
-pub(super) fn hex(bytes: &[u8]) -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() }
-pub(super) fn capture(record: serde_json::Value) {
-    use std::io::Write;
-    if let Some(path) = std::env::var_os("INFINITY_ACHIEVEMENT_CAPTURE") {
-        let mut file = std::fs::OpenOptions::new().append(true).create(true).open(path).unwrap();
-        writeln!(file, "{record}").unwrap();
-    }
-}
+use crate::gateway::tests::capture_achievement;
+use infinity_core::hash::hex_bytes as hex;
 pub(super) fn online(gateway: &Gateway, owner: fixture::Fixture, station: Option<i64>) -> tokio::sync::mpsc::UnboundedReceiver<(String, Vec<marshal::Value>)> {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     gateway.world.register_pilot(owner.character, sender);
@@ -46,7 +40,7 @@ pub(super) async fn call(gateway: &Gateway, owner: fixture::Fixture, id: &str, r
     req.application_instance_uuid = vec![31; infinity_core::consts::UUID_LEN];
     let lease = gateway.notice_hub.lease([31; infinity_core::consts::UUID_LEN]);
     let response = handle_request(gateway, req, Some(&lease)).await;
-    capture(serde_json::json!({"id":id,"kind":"response","request":request.descriptor().full_name(),"request_bytes":hex(&request.encode_to_vec()),"bytes":hex(&response.encode_to_vec()),"expected":expected}));
+    capture_achievement(serde_json::json!({"id":id,"kind":"response","request":request.descriptor().full_name(),"request_bytes":hex(&request.encode_to_vec()),"bytes":hex(&response.encode_to_vec()),"expected":expected}));
     assert_eq!(response.status_code, status, "{id}");
     let payload = response.payload.expect("typed response on success and refusal");
     DynamicMessage::decode(message(payload.type_url.rsplit('/').next().unwrap()).unwrap(), payload.value.as_slice()).unwrap()
@@ -55,7 +49,7 @@ pub(super) fn notices(stream: &mut crate::gateway::notices::registry::Registrati
     let mut notices = Vec::new();
     while let Ok(frame) = stream.rx.try_recv() {
         let (_, payload) = decode_notice(&frame);
-        capture(serde_json::json!({"id":format!("{prefix}-{}",notices.len()),"kind":"notice","bytes":hex(&frame),"recipient_application":hex(&[31; infinity_core::consts::UUID_LEN]),"recipient_character":character}));
+        capture_achievement(serde_json::json!({"id":format!("{prefix}-{}",notices.len()),"kind":"notice","bytes":hex(&frame),"recipient_application":hex(&[31; infinity_core::consts::UUID_LEN]),"recipient_character":character}));
         notices.push(payload);
     }
     notices

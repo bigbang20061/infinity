@@ -38,6 +38,9 @@ pub fn empty(binding_bytes: &'static [u8], super_weapon_content: &str) -> Sde {
             format!(r#"{{"_key":{race},"skills":[{{"typeID":1,"level":1}}]}}"#)).collect(),
         |id| id == 1).unwrap();
     Sde {
+        planetary: Default::default(),
+        starbases: Default::default(),
+        structures: Default::default(),
         agents_in_space: model::agents_in_space::AgentsInSpace::default(),
         achievements: infinity_content::achievements::Achievements::load(
             infinity_content::retail::cdn("achievements").expect("embedded achievement catalogue"),
@@ -56,6 +59,9 @@ pub fn empty(binding_bytes: &'static [u8], super_weapon_content: &str) -> Sde {
         expert_systems: model::expert_systems::ExpertSystems::from_rows(vec![], |_| None).unwrap(),
         skill_plans, rapid_licences, clone_grades,
         map: model::map::Map::from_rows(vec![], vec![], vec![], vec![], vec![], vec![], vec![], vec![]).unwrap(),
+        random_jump: model::random_jump::testing::empty(),
+        ess: model::ess::testing::empty(),
+        facwar: model::facwar::testing::definitions(),
         missions: model::missions::Missions::from_rows(vec![], vec![], vec![]),
         graphic_locations: model::graphic_locations::GraphicLocations::from_rows(vec![]).unwrap(),
         dungeons: model::dungeons::Dungeons::from_rows(vec![]),

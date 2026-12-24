@@ -76,6 +76,8 @@ impl Fixture {
         config.lua.call_budget_ms = config.lua.call_budget_ms.max(10_000);
         crate::lua::initialize_content(&config.lua, db, sde).await.unwrap();
         crate::lua::start(&config, db, sde, &world, &chat).await.unwrap();
+        crate::tests::init_config();
+        crate::services::ess::initialize::run(db, sde).await.unwrap();
         world
     }
 

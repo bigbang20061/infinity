@@ -117,7 +117,7 @@ pub(crate) fn retained_content(namespace: &str, version: &str) -> Result<content
 #[derive(Clone)]
 pub struct RetainedPolicies {
     pub(crate) catalogue: Arc<catalogue::Catalogue>,
-    pub(crate) reload: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) reload: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl RetainedPolicies {
@@ -131,16 +131,21 @@ impl RetainedPolicies {
     /// Publication-stability check for a prepared delivery: false when a reload
     /// is in flight (never waits) or the namespace head moved since prepare.
     pub(crate) fn is_current(&self, namespace: &str, ordinal: Option<i64>) -> bool {
-        let Ok(_guard) = self.reload.try_lock() else { return false };
+        let _guard = match &self.reload {
+            Some(reload) => match reload.try_lock() { Ok(guard) => Some(guard), Err(_) => return false },
+            None => None,
+        };
         self.catalogue.head(namespace) == ordinal
     }
 }
 
 pub fn retained_policies() -> Result<RetainedPolicies, CallError> {
-    if !enabled() {
-        return Err(host_unavailable());
+    if enabled() {
+        return Ok(HOST.get().ok_or_else(host_unavailable)?.policies());
     }
-    Ok(HOST.get().ok_or_else(host_unavailable)?.policies())
+    // Disabled startup has no publisher or VM pins. Native historical readers
+    // still use the same authenticated catalogue; executable resolve stays unavailable.
+    Ok(RetainedPolicies { catalogue: CATALOGUE.get().cloned().ok_or_else(host_unavailable)?, reload: None })
 }
 
 

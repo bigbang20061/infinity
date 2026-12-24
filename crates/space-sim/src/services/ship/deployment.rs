@@ -20,9 +20,27 @@ pub(super) async fn drop_items(c: &mut Client, call: &Call<'_>) -> CallResult {
     for (id, quantity) in requests {
         let source = infinity_service::items::load_items(&c.db, &c.sde, infinity_storage::dao::items::loading::ItemQuery::Id(id)).await.map_err(infinity_service::call::db_err)?.into_iter().next();
         let mobile = source.as_ref().is_some_and(|item| super::deployables::placement::supported(&c.sde, item.type_id));
+        // A mixed Drop must still route each released attachment through POS
+        // ownership, role and placement checks, not grant a batch exemption.
+        let facility = source.as_ref().is_some_and(|item| crate::services::starbases::facilities::released(&c.sde, item.type_id));
+        if !facility && c.world.with(system, move |s| identity.ship_id
+            .and_then(|ship| s.inside_force_field_ball(ship)).is_some()).await.unwrap_or(true) {
+            result.push((Value::Int(id), item_launch::error_value(invalid())?));
+            continue;
+        }
         let value = if source.as_ref().is_some_and(|item| c.sde.types.get(item.type_id).and_then(|ty|ty.group_id)==Some(infinity_core::consts::mercenary_dens::GROUP_MERCENARY_DEN)) {
             let resources = crate::services::mercenary_dens::model::Resources { db: c.db.clone(), sde: c.sde.clone(), world: c.world.clone() };
             match crate::services::mercenary_dens::deployment::deploy(resources, identity.clone(), id, quantity, behalf).await {
+                Ok(item) => Value::list([Value::Int(item)]),
+                Err(error) => item_launch::error_value(error)?,
+            }
+        } else if facility || source.as_ref().is_some_and(|item| c.sde.types.get(item.type_id).and_then(|ty| ty.group_id) == Some(infinity_core::consts::GROUP_CONTROL_TOWER)) {
+            match crate::services::starbases::deploy(c, id, quantity, behalf).await {
+                Ok(item) => Value::list([Value::Int(item)]),
+                Err(error) => item_launch::error_value(error)?,
+            }
+        } else if source.as_ref().is_some_and(|item| item.type_id == infinity_storage::dao::customs::GANTRY) {
+            match crate::services::customs::deploy(c, id, quantity, behalf).await {
                 Ok(item) => Value::list([Value::Int(item)]),
                 Err(error) => item_launch::error_value(error)?,
             }

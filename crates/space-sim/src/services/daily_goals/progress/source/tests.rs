@@ -26,10 +26,10 @@ fn project(event: GameEvent, key: &str, business: bool) -> Fact {
 
 #[test]
 fn capability_tracks_subscribed_native_mappings() {
-    for key in ["KillNPC", "DamageShip", "RemoteRepairShields", "RemoteRepairArmor", "MineOre", "ScanSignature", "ManufactureItem", "SalvageWreck", "EarnLoyaltyPoints", "SpaceJump"] {
+    for key in ["KillNPC", "DamageShip", "RemoteRepairShields", "RemoteRepairArmor", "MineOre", "ScanSignature", "ManufactureItem", "SalvageWreck", "EarnLoyaltyPoints", "SpaceJump", "CaptureFWComplex", "DefendFWComplex"] {
         assert!(supports(key), "{key}");
     }
-    for key in ["CaptureFWComplex", "DefendFWComplex", "CompleteGoal"] {
+    for key in ["CompleteGoal"] {
         assert!(!supports(key), "{key}");
     }
     assert_eq!(method("RemoteRepairApplied", Some(HpLayer::Hull)), None);
@@ -51,6 +51,7 @@ fn projects_native_methods_and_exact_slices() {
         (GameEvent::SignatureResolved { char_id: 1, site_id: 2, signature_id: "ABC".into(), signature_type: 3, archetype: None, dungeon_type: None, occurred_at: 10, context: ctx }, "0", false, "ScanSignature", 1),
         (GameEvent::WreckSalvaged { char_id: 1, wreck_id: 2, wreck_type: 3, occurred_at: 10, context: ctx }, "WreckSalvaged:2", true, "SalvageWreck", 1),
         (GameEvent::LoyaltyPointsEarned { char_id: 1, issuer_id: 2, amount: 3, reason: LoyaltyReason::MissionReward, occurred_at: 10, context: ctx }, "0", false, "EarnLoyaltyPoints", 3),
+        (GameEvent::LoyaltyPointsEarned { char_id: 1, issuer_id: 2, amount: 7, reason: LoyaltyReason::FactionWarfare, occurred_at: 10, context: ctx }, "0", false, "EarnLoyaltyPoints", 7),
         (GameEvent::Jumped { char_id: 1, ship_id: 2, from_system_id: 3, to_system_id: 4 }, "Jumped:5", true, "SpaceJump", 1),
     ];
     for (event, key, business, method, amount) in events {
@@ -64,6 +65,10 @@ fn projects_native_methods_and_exact_slices() {
 #[test]
 fn rejects_inconsistent_envelopes_and_recognizes_ineligible_sources() {
     let ctx = context(FactOrigin::Natural);
+    for (reason, amount) in [(LoyaltyReason::ChipExchange, 3), (LoyaltyReason::StorePurchase, 3), (LoyaltyReason::DailyReward, 3), (LoyaltyReason::FactionWarfare, 0)] {
+        let event = GameEvent::LoyaltyPointsEarned { char_id: 1, issuer_id: 2, amount, reason, occurred_at: 10, context: ctx };
+        assert!(map(&envelope(event, Some(1), "0", false), &infinity_sde::testing::empty(crate::sde::dbuff::BINDING_BYTES, crate::tests::SUPER_WEAPON_CONTENT)).is_err());
+    }
     let event = GameEvent::WreckSalvaged { char_id: 1, wreck_id: 2, wreck_type: 3, occurred_at: 10, context: ctx };
     let mut e = envelope(event, Some(1), "WreckSalvaged:2", true);
     e.context = "{\"origin\":\"Natural\"}".into(); assert!(map(&e, &infinity_sde::testing::empty(crate::sde::dbuff::BINDING_BYTES, crate::tests::SUPER_WEAPON_CONTENT)).is_err());

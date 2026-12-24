@@ -9,6 +9,7 @@ use crate::Error;
 use tokio_postgres::Row;
 pub mod hacking;
 pub mod site_containers;
+pub mod polarization;
 
 struct SiteId { site_id: i64 }
 impl SiteId { fn from_row(r: &Row) -> Self { Self { site_id: r.get("site_id") } } }
@@ -97,6 +98,15 @@ pub async fn add_successful_participants(ex: &(impl Executor + ?Sized), site: i6
     Ok(())
 }
 
+/// Retain the producer's serialized successful-hack snapshot, never a later hull lookup.
+pub async fn add_successful_hack(ex: &(impl Executor + ?Sized), site: i64, contribution: &str) -> Result<(), Error> {
+    ex.execute("UPDATE game.exploration_sites SET successful_hacks = successful_hacks || jsonb_build_array($2::text::jsonb)
+        WHERE site_id = $1 AND completed_at IS NULL", &[&site, &contribution]).await?;
+    Ok(())
+}
+
+pub struct CompletedSite { pub participants: Vec<i64>, pub successful_hacks: String }
+
 /// Derived by services from the site's retained dungeon, never active content.
 pub enum CompletionRule { Combat, All, Any, Required(Vec<i64>) }
 impl CompletionRule {
@@ -112,7 +122,7 @@ impl CompletionRule {
 
 /// The caller proves the site's real terminal; this guarded transition fences
 /// concurrent final objectives and freezes the durable participant set.
-pub async fn complete_site(ex: &(impl Executor + ?Sized), site: i64, at: i64, rule:&CompletionRule) -> Result<Option<Vec<i64>>, Error> {
+pub async fn complete_site(ex: &(impl Executor + ?Sized), site: i64, at: i64, rule:&CompletionRule) -> Result<Option<CompletedSite>, Error> {
     let (mode,required):(i32,&[i64])=match rule {
         CompletionRule::Combat=>(0,&[]),CompletionRule::All=>(1,&[]),
         CompletionRule::Any=>(2,&[]),CompletionRule::Required(ids)=>(3,ids),
@@ -124,7 +134,9 @@ pub async fn complete_site(ex: &(impl Executor + ?Sized), site: i64, at: i64, ru
             WHEN 2 THEN hacked && mandatory_containers
             WHEN 3 THEN cardinality($4::bigint[])>0 AND mandatory_containers @> $4::bigint[] AND hacked @> $4::bigint[]
             ELSE false END))
-        RETURNING successful_participants", &[&site, &at, &mode, &required]).await?.map(|row| row.get("successful_participants")))
+        RETURNING successful_participants, successful_hacks::text AS successful_hacks", &[&site, &at, &mode, &required]).await?.map(|row| CompletedSite {
+            participants: row.get("successful_participants"), successful_hacks: row.get("successful_hacks"),
+        }))
 }
 
 /// Read once at a content terminal callback, never on an actor tick.

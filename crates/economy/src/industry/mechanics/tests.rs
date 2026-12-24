@@ -34,13 +34,13 @@ fn deadline_rejects_timestamp_addition_overflow() {
 
 #[test]
 fn fees_round_components_independently_and_index_unrounded_cost() {
-    let f = fees(10.6, MANUFACTURING, 0.45, 0.1, 0.14, 0.14, 0.14);
+    let f = fees((10.6, false), MANUFACTURING, 0.45, 0.1, 0.14, 0.14, 0.14);
     assert_eq!(f.indexed_cost, 1.0);
     assert_eq!(f.facility_tax, 2.0);
     assert_eq!(f.scc, 2.0);
     assert_eq!(f.security_tax, 2.0);
     assert_eq!(f.total(), 7.0);
-    let fractional = fees(10.6, MANUFACTURING, 0.44, 0.14, 0.0, 0.0, 0.14);
+    let fractional = fees((10.6, false), MANUFACTURING, 0.44, 0.14, 0.0, 0.0, 0.14);
     assert_eq!(fractional.indexed_cost, 1.0);
     assert_eq!(fractional.security_tax, 0.0);
 }
@@ -48,7 +48,7 @@ fn fees_round_components_independently_and_index_unrounded_cost() {
 #[test]
 fn research_discount_applies_to_scc_only() {
     for activity in [RESEARCH_TIME, RESEARCH_MATERIAL] {
-        let f = fees(100.0, activity, 0.5, 0.1, 0.1, 0.1, 0.1);
+        let f = fees((100.0, false), activity, 0.5, 0.1, 0.1, 0.1, 0.1);
         assert_eq!((f.indexed_cost, f.facility_tax, f.scc, f.security_tax, f.total()),
             (10.0, 10.0, 5.0, 10.0, 35.0));
     }
@@ -56,7 +56,7 @@ fn research_discount_applies_to_scc_only() {
 
 #[test]
 fn separate_optional_quotes_must_be_finite_numeric_and_match() {
-    let f = fees(100.0, MANUFACTURING, 0.5, 0.1, 0.2, 0.1, 0.1);
+    let f = fees((100.0, false), MANUFACTURING, 0.5, 0.1, 0.2, 0.1, 0.1);
     assert!(validate_quote(None, None, &f).is_ok());
     assert!(validate_quote(Some(&Value::Int(10)), Some(&Value::Float(20.0)), &f).is_ok());
     assert!(validate_quote(Some(&Value::Int(11)), None, &f).is_err());
@@ -74,4 +74,17 @@ fn manufacturing_output_uses_recipe_quantity_and_checks_overflow() {
     }
     assert!(super::manufacturing_quantity(0, 3).is_err());
     assert!(super::manufacturing_quantity(i64::MAX, 2).is_err());
+}
+
+#[test]
+fn alpha_surcharge_uses_unmodified_base_and_rounds_with_indexed_cost() {
+    let omega = fees((200.0, false), MANUFACTURING, 0.5, 0.001, 0.1, 0.1, 0.1);
+    let alpha = fees((200.0, true), MANUFACTURING, 0.5, 0.001, 0.1, 0.1, 0.1);
+    assert_eq!(omega.indexed_cost, 0.0);
+    assert_eq!(alpha.indexed_cost, 1.0);
+    assert_eq!((alpha.facility_tax, alpha.scc, alpha.security_tax),
+        (omega.facility_tax, omega.scc, omega.security_tax));
+    assert_eq!(alpha.total() - omega.total(), 1.0);
+    assert!(validate_quote(Some(&Value::Int(0)), None, &alpha).is_err());
+    assert!(validate_quote(Some(&Value::Int(1)), None, &alpha).is_ok());
 }

@@ -74,6 +74,7 @@ fn warp_command(b: &mut Ball, t: i64, factor: i64, destination: WarpDestination)
 
 impl System {
     pub(super) fn cancel_warp_intent(&mut self, ship: i64) {
+        self.disconnects.free_warps.remove(&ship);
         if let Some(intent) = self.warp_exits.remove(&ship) {
             if let Some(token) = intent.legacy_fact { self.cancel_warp_completed(token); }
             if let Some(id) = intent.arrival { self.release_warp_arrival(id); }
@@ -117,7 +118,7 @@ impl System {
                 if let Some(id) = arrival { s.release_warp_arrival(id); }
                 return;
             }
-            if crate::services::effects::active_cycle::mode_locked(s, ship)
+            if s.structure_access_held(ship) || crate::services::effects::active_cycle::mode_locked(s, ship)
                 || s.with_combat_fit(ship, |fit, key, _|
                     fit.dogma.value(key, infinity_core::consts::dogma::ATTR_WARP_SCRAMBLE_STATUS) > 0.0).unwrap_or(false) {
                 if let Some(id) = arrival { s.release_warp_arrival(id); }
@@ -132,6 +133,7 @@ impl System {
             });
             match outcome {
                 WarpOutcome::Align => {
+                    s.ess_departure(ship);
                     s.cancel_warp_intent(ship);
                     s.warp_exits.insert(ship, WarpIntent { generation, ordinary: true, pending: true, full: true, arrival, legacy_fact: None, site_id });
                 }

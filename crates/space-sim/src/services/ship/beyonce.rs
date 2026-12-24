@@ -51,12 +51,16 @@ fn lifecycle_args<const N: usize>(c: &Client, call: &Call<'_>) -> Result<[i64; N
     Ok(ids)
 }
 
-async fn lifecycle_command(c: &Client, call: &Call<'_>) -> CallResult {
+async fn lifecycle_command(c: &mut Client, call: &Call<'_>) -> CallResult {
     let resources = crate::services::sovereignty::Resources { db: c.db.clone(), sde: c.sde.clone(), world: c.world.clone() };
     let identity = Identity::from_session(&c.session);
     match call.method {
         "CmdTransferCorpAssetOwnership" => {
             let [item, old_owner, new_owner] = lifecycle_args(c, call)?;
+            if infinity_storage::dao::items::inventory::type_id(&c.db, item).await
+                .map_err(infinity_service::call::db_err)?.is_some_and(|kind| c.sde.structures.get(kind).is_some()) {
+                return crate::services::structures::deployment::transfer(c, call).await;
+            }
             if infinity_storage::dao::skyhooks::read(&c.db, item).await.map_err(infinity_service::call::db_err)?.is_some() {
                 crate::services::skyhooks::ownership::transfer(
                     crate::services::skyhooks::rpc::resources(c), identity, item, old_owner, new_owner,
@@ -160,6 +164,8 @@ pub(super) async fn dispatch(c: &mut Client, call: &Call<'_>) -> Option<CallResu
         ("beyonce", "CallComponentFromClient") if a.get(1).and_then(Value::as_text)
             .is_some_and(|component| component.as_ref() == "microJumpDriver") => deployables::micro_jump::call(c, call).await,
         ("beyonce", "CallComponentFromClient") if a.get(1).and_then(Value::as_text)
+            .is_some_and(|component| component.as_ref() == "filamentSpoolup") => crate::services::random_jump::component(c, call).await,
+        ("beyonce", "CallComponentFromClient") if a.get(1).and_then(Value::as_text)
             .is_some_and(|component| matches!(component.as_ref(), "orbitalSkyhook" | "linkWithShip" | "mercenaryDen")) => skyhook_component(c, call).await,
         ("beyonce", "GetOperationSpawnpointPosition") => Err(infinity_service::call::notify_error(infinity_core::messages::npe::OPERATION_SITE_UNAVAILABLE)),
         ("beyonce", "BookmarkLocation") => super::super::bookmarks::beyonce::space_location(c, call).await,
@@ -243,6 +249,28 @@ pub(super) async fn dispatch(c: &mut Client, call: &Call<'_>) -> Option<CallResu
             let min_range = call.kwargs.get("minRange").and_then(|v| v.as_float()).unwrap_or(0.0);
             let fleet = wants_fleet(call);
             navigation::warp_bookmark(c, id, min_range, fleet, call.kwargs.get("fleetFormationSettings")).await
+        }
+        ("beyonce", "CmdWarpToStuff") if a.first().and_then(|v| v.as_text()).as_deref() == Some("launch") => {
+            let identity = Identity::from_session(&c.session);
+            let (Some(system), Some(launch)) = (identity.system_id, a.get(1).and_then(|v| v.as_int())) else {
+                return Some(Err(infinity_service::call::notify_error(infinity_core::messages::planetary::INVALID_REQUEST)));
+            };
+            let target = match crate::space::planetary_launch::resolve(&c.db, identity.char_id, system, launch).await {
+                Ok(item) => item,
+                Err(error) => return Some(Err(error)),
+            };
+            let order = match fleet_order(c, call).await { Ok(order) => order, Err(err) => return Some(Err(err)) };
+            let min_range = call.kwargs.get("minRange").and_then(|v| v.as_float()).unwrap_or(0.0);
+            // An owner-authorized journal destination can be outside the pilot's current bubble.
+            let Some((point, radius)) = c.world.with(system, move |s| {
+                let ball = s.ball(target)?;
+                (ball.type_id == infinity_sde::planetary::TYPE_LAUNCH_CONTAINER && ball.owner_id == identity.char_id)
+                    .then(|| (ball.position_at(s.now_ms()), f64::from(ball.radius)))
+            }).await.flatten() else {
+                return Some(Err(infinity_service::call::notify_error(infinity_core::messages::ITEM_NOT_AT_ORIGINAL_LOCATION)));
+            };
+            warp_destination(&identity, &c.db, &c.world, Some(system), order,
+                WarpDestination::Ordinary { point, object_radius: Some(radius), min_range }, None, Value::Dict(vec![])).await
         }
         ("beyonce", "CmdWarpToStuffAutopilot") if a.len() == 1 => {
             let target = a.first().and_then(|v| v.as_int()).unwrap_or(0);

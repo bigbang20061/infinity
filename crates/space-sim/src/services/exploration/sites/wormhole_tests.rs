@@ -1,9 +1,11 @@
-//! Real wormhole jumps: fitted mass, rollback refusals and the last-mass race.
+//! Real wormhole jumps: durable cooldowns, fitted mass, rollback and collapse.
 //! Requires the normal ship fixtures and a dedicated database with the real SDE.
 #![cfg(feature = "tests-ships")]
 use super::*;
 use crate::services::tests::fixture::{self, ShipFixture, ShipItemSpec, ShipLocation};
 use infinity_core::consts::{FLAG_RIG_FIRST, CATEGORY_SHIP, dogma::{ATTR_MASS, ATTR_RIG_SLOTS}};
+#[path = "../../tests/card_wormhole_capture.rs"]
+mod capture;
 
 struct Scene {
     db: Db,
@@ -143,18 +145,24 @@ impl Scene {
         let events = self.jump_events().await;
         self.db.execute("DELETE FROM game.map_events WHERE source=$1 AND source_id=ANY($2)", &[&(infinity_storage::dao::map_telemetry::EventSource::JumpOccurrence as i16), &events]).await.unwrap();
         for pilot in self.pilots {
-            state().polarized.retain(|(character, _), _| *character != pilot.character);
             fixture::cleanup_ship(&self.db, Some(&self.world), pilot).await.unwrap();
         }
     }
 }
 
-async fn jump(client: &mut Client, endpoint: i64) -> CallResult {
+async fn wormhole_call(client: &mut Client, method: &str, endpoint: i64, expected: Option<Value>) -> CallResult {
     let args = [Value::Int(endpoint)];
     let kwargs = Value::None;
-    let call = Call { request: None, service: "wormholeMgr", method: "WormholeJump", args: &args,
+    let call = Call { request: None, service: "wormholeMgr", method, args: &args,
         kwargs: &kwargs, bound: false, bind_params: None };
-    super::super::wormhole_mgr::dispatch(client, &call).await.unwrap()
+    let capture = expected.and_then(|value| capture::Pending::begin(client, &call, Ok(value), "wormhole-manager-dispatch"));
+    let result = super::super::wormhole_mgr::dispatch(client, &call).await.unwrap();
+    if let Some(capture) = capture { capture.finish(&result); }
+    result
+}
+
+async fn jump(client: &mut Client, endpoint: i64) -> CallResult {
+    wormhole_call(client, "WormholeJump", endpoint, None).await
 }
 
 fn assert_refusal(result: CallResult, text: String) {
@@ -182,16 +190,51 @@ async fn fitted_mass_commits_both_endpoints_and_return_is_polarized() {
             let ball = scene.world.ball(system, id).await.unwrap();
             assert!(ball.slim.contains(&("wormholeSize", Value::Float(0.7))));
         }
-        assert!(polarization(pilot.character, b).is_some());
+        let deadline = infinity_storage::dao::exploration::polarization::active(
+            &scene.db, pilot.character, a.min(b), filetime_now()).await.unwrap().unwrap();
+        let expected = Value::tuple([Value::Int(deadline), Value::Int(POLARIZATION_SECS)]);
+        assert_eq!(wormhole_call(&mut pilot.client, "GetWormholePolarization", b, Some(expected.clone())).await.unwrap(), expected);
+        assert!(deadline > filetime_now());
+        assert!(deadline <= filetime_now() + filetime_ticks_from_seconds(POLARIZATION_SECS));
         assert_refusal(jump(&mut pilot.client, b).await, messages::WORMHOLE_POLARIZED_FOR_SHIP.to_owned());
         assert_eq!(scene.persisted(&pilot).await, (scene.dest, scene.dest));
         assert_eq!(scene.jump_events().await.len(), 1);
+        // A reboot drops the whole process index, not the durable cooldown.
+        *state() = State::default();
+        assert_eq!(wormhole_call(&mut pilot.client, "GetWormholePolarization", b, Some(expected.clone())).await.unwrap(), expected);
+        for (endpoint, system) in [(a, scene.system), (b, scene.dest)] {
+            let row = infinity_storage::dao::exploration::lock_site(&scene.db, endpoint).await.unwrap().unwrap();
+            load_wormhole_site(&scene.db, &site_from_row(row)).await.unwrap();
+            restore_wormhole_ball(&scene.world, endpoint).await.unwrap();
+            state().loaded.insert(system);
+        }
+        assert_refusal(jump(&mut pilot.client, b).await, messages::WORMHOLE_POLARIZED_FOR_SHIP.to_owned());
+        assert_eq!(scene.persisted(&pilot).await, (scene.dest, scene.dest));
+        assert_eq!(scene.jump_events().await.len(), 1);
+        for endpoint in [a, b] {
+            assert_eq!(infinity_storage::dao::exploration::lock_site(&scene.db, endpoint).await.unwrap().unwrap().wormhole.unwrap().mass_used, mass);
+        }
         let entered = crate::db::outbox::tests::events(&scene.db, "WormholeEntered", pilot.character).await;
         assert!(matches!(&entered[..], [crate::lua::events::GameEvent::WormholeEntered {
             wormhole_id, from_system_id, to_system_id, ..
         }] if *wormhole_id == a && *from_system_id == scene.system && *to_system_id == scene.dest));
         assert!(crate::db::outbox::tests::events(&scene.db, "StargateJumped", pilot.character).await.is_empty(),
             "wormhole transit must not increment gate-only statistics");
+        // Advance this isolated fixture's deadline instead of waiting five minutes.
+        let expired = filetime_now() - 1;
+        scene.db.execute("UPDATE game.wormhole_polarizations SET expires_at=$3 WHERE character_id=$1 AND connection_id=$2",
+            &[&pilot.character, &a.min(b), &expired]).await.unwrap();
+        assert_eq!(wormhole_call(&mut pilot.client, "GetWormholePolarization", b, Some(Value::None)).await.unwrap(), Value::None);
+        assert!(infinity_storage::dao::exploration::polarization::active(&scene.db, pilot.character, a.min(b), 0).await.unwrap().is_none());
+        jump(&mut pilot.client, b).await.unwrap();
+        assert_eq!(scene.persisted(&pilot).await, (scene.system, scene.system));
+        assert_eq!(scene.jump_events().await.len(), 2);
+        assert!(infinity_storage::dao::exploration::polarization::active(&scene.db, pilot.character, a.min(b), 0).await.unwrap().is_none());
+        for (endpoint, system) in [(a, scene.system), (b, scene.dest)] {
+            assert!(infinity_storage::dao::exploration::lock_site(&scene.db, endpoint).await.unwrap().is_none());
+            assert!(!state().sites.contains_key(&endpoint));
+            assert!(scene.world.ball(system, endpoint).await.is_none());
+        }
     }).await;
     scene.cleanup().await;
     if let Err(panic) = outcome { std::panic::resume_unwind(panic); }
@@ -209,7 +252,8 @@ async fn fitted_higgs_mass_refuses_without_location_budget_or_polarization_chang
         assert_refusal(jump(&mut pilot.client, a).await, messages::wormhole_mass_limit(kg_to_tonnes(limit)));
         assert_eq!(scene.persisted(&pilot).await, (scene.system, scene.system));
         assert_eq!(pilot.client.session.int("solarsystemid"), Some(scene.system));
-        assert!(polarization(pilot.character, a).is_none());
+        assert!(polarization(&scene.db, pilot.character, a).await.unwrap().is_none());
+        assert_eq!(wormhole_call(&mut pilot.client, "GetWormholePolarization", a, Some(Value::None)).await.unwrap(), Value::None);
         let ship = pilot.ship;
         assert_eq!(scene.world.with(scene.system, move |s| s.combat_phase(ship)).await.unwrap(), Some(crate::space::combat::CombatPhase::Live));
         for id in [a, b] {
@@ -235,11 +279,14 @@ async fn concurrent_last_mass_jump_commits_one_pilot_and_collapses_both_endpoint
         scene.world.set_online_session(first.character, infinity_core::session::OnlineSession::from_session(&first.client.session));
         let (first_result, second_result) = tokio::join!(jump(&mut first.client, a), jump(&mut second.client, a));
         assert_ne!(first_result.is_ok(), second_result.is_ok(), "exactly one final-mass transfer can commit");
-        for (pilot, won) in [(&first, first_result.is_ok()), (&second, second_result.is_ok())] {
+        for (pilot, won) in [(&mut first, first_result.is_ok()), (&mut second, second_result.is_ok())] {
             let system = if won { scene.dest } else { scene.system };
             assert_eq!(scene.persisted(pilot).await, (system, system));
             assert_eq!(pilot.client.session.int("solarsystemid"), Some(system));
-            assert_eq!(state().polarized.contains_key(&(pilot.character, a.min(b))), won);
+            assert!(infinity_storage::dao::exploration::polarization::active(
+                &scene.db, pilot.character, a.min(b), 0).await.unwrap().is_none(),
+                "collapse removes every cooldown, including the winning pilot's");
+            assert_eq!(wormhole_call(&mut pilot.client, "GetWormholePolarization", a, Some(Value::None)).await.unwrap(), Value::None);
         }
         for (endpoint, system) in [(a, scene.system), (b, scene.dest)] {
             assert!(infinity_storage::dao::exploration::lock_site(&scene.db, endpoint).await.unwrap().is_none());

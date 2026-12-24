@@ -11,6 +11,7 @@ mod fields;
 pub(crate) mod movement;
 pub(crate) mod operations;
 pub(crate) mod achievements;
+pub(crate) mod facwar;
 use combat::{AcceptedOwner, CombatEntity, CombatInterval, CombatSlice, ConflictKind, HpLayer, KillParticipant, LossValuation, SettlementId};
 use resources::{HackKind, MiningSlice};
 use infinity_core::binary_amount::BinaryAmount;
@@ -72,8 +73,8 @@ pub enum GameEvent {
     MailSent { char_id: i64, message_id: i64, occurred_at: i64 },
     ContactAdded { char_id: i64, contact_id: i64, occurred_at: i64 },
     ItemsReprocessed { char_id: i64, operation_id: i64, had_ore: bool, occurred_at: i64, #[serde(default, skip_serializing_if = "Vec::is_empty")] inputs: Vec<ReprocessedInput> },
-    StargateJumped { char_id: i64, ship_id: i64, from_system_id: i64, to_system_id: i64, occurred_at: i64, #[serde(default, skip_serializing_if = "Option::is_none")] gate_id: Option<i64> },
-    WormholeEntered { char_id: i64, ship_id: i64, wormhole_id: i64, from_system_id: i64, to_system_id: i64, occurred_at: i64 },
+    StargateJumped { char_id: i64, ship_id: i64, from_system_id: i64, to_system_id: i64, occurred_at: i64, #[serde(default, skip_serializing_if = "Option::is_none")] gate_id: Option<i64>, #[serde(default, skip_serializing_if = "Option::is_none")] context: Option<FactContext>, #[serde(default, skip_serializing_if = "Option::is_none")] ship_incarnation: Option<[u8; 16]> },
+    WormholeEntered { char_id: i64, ship_id: i64, wormhole_id: i64, from_system_id: i64, to_system_id: i64, occurred_at: i64, #[serde(default, skip_serializing_if = "Option::is_none")] context: Option<FactContext>, #[serde(default, skip_serializing_if = "Option::is_none")] ship_incarnation: Option<[u8; 16]> },
     DistributionSiteEntered { char_id: i64, site_id: i64, system_id: i64, occurred_at: i64 },
     MiningCyclesCompleted { char_id: i64, cycle_count: i64, occurred_at: i64 },
     MiningLaserActivated { char_id: i64, ship_id: i64, module_id: i64, activation_count: i64, occurred_at: i64 },
@@ -98,9 +99,24 @@ pub enum GameEvent {
     IndustryJobCompleted { char_id: i64, delivered_by: i64, job_id: i64, owner_id: i64, activity_id: i32, successful_runs: i64, outputs: Vec<IndustryOutput>, occurred_at: i64, context: FactContext },
     EpicArcCompleted { char_id: i64, arc_id: i64, faction_id: Option<i64>, occurred_at: i64 },
     ExplorationSiteEntered { char_id: i64, site_id: i64, dungeon_type: i64, archetype: Option<i64>, system_id: i64, occurred_at: i64 },
-    ExplorationSiteCompleted { site_id: i64, dungeon_type: i64, archetype: Option<i64>, kind: SiteKind, participants: Vec<i64>, system_id: i64, occurred_at: i64 },
+    ExplorationSiteCompleted { site_id: i64, dungeon_type: i64, archetype: Option<i64>, kind: SiteKind, participants: Vec<i64>, system_id: i64, occurred_at: i64, #[serde(default, skip_serializing_if = "Vec::is_empty")] contributors: Vec<achievements::SiteContribution> },
     DuelAccepted { duel_id: String, challenger_id: i64, challenged_id: i64, challenge_expires_at: i64, engagement_expires_at: i64, occurred_at: i64 },
     AbyssalRunCompleted { char_id: i64, run_id: i64, mode_id: i64, tier: i64, weather: i64, occurred_at: i64 },
+    FactionWarfareComplexCaptured {
+        char_id: i64, site_id: i64, dungeon_type: i64, archetype: i64,
+        system_id: i64, previous_owner: i64, faction: i64,
+        occurred_at: i64, context: FactContext,
+    },
+    FactionWarfareComplexDefended {
+        char_id: i64, site_id: i64, dungeon_type: i64, archetype: i64,
+        system_id: i64, owner: i64, faction: i64,
+        occurred_at: i64, context: FactContext,
+    },
+    FactionWarfareMostDamageKill {
+        char_id: i64, loss_id: i64, killmail_id: i64,
+        attacker: CombatEntity, victim: CombatEntity,
+        system_id: i64, occurred_at: i64, context: FactContext,
+    },
 }
 
 macro_rules! events {
@@ -153,17 +169,20 @@ events! {
     MailSent { char_id, message_id, occurred_at },
     ContactAdded { char_id, contact_id, occurred_at },
     ItemsReprocessed { char_id, operation_id, had_ore, occurred_at, inputs },
-    StargateJumped { char_id, ship_id, from_system_id, to_system_id, occurred_at, gate_id },
-    WormholeEntered { char_id, ship_id, wormhole_id, from_system_id, to_system_id, occurred_at },
+    StargateJumped { char_id, ship_id, from_system_id, to_system_id, occurred_at, gate_id, context, ship_incarnation },
+    WormholeEntered { char_id, ship_id, wormhole_id, from_system_id, to_system_id, occurred_at, context, ship_incarnation },
     DistributionSiteEntered { char_id, site_id, system_id, occurred_at },
     MiningCyclesCompleted { char_id, cycle_count, occurred_at },
     MiningLaserActivated { char_id, ship_id, module_id, activation_count, occurred_at },
     IndustryJobCompleted { char_id, delivered_by, job_id, owner_id, activity_id, successful_runs, outputs, occurred_at, context },
     EpicArcCompleted { char_id, arc_id, faction_id, occurred_at },
     ExplorationSiteEntered { char_id, site_id, dungeon_type, archetype, system_id, occurred_at },
-    ExplorationSiteCompleted { site_id, dungeon_type, archetype, kind, participants, system_id, occurred_at },
+    ExplorationSiteCompleted { site_id, dungeon_type, archetype, kind, participants, system_id, occurred_at, contributors },
     DuelAccepted { duel_id, challenger_id, challenged_id, challenge_expires_at, engagement_expires_at, occurred_at },
     AbyssalRunCompleted { char_id, run_id, mode_id, tier, weather, occurred_at },
+    FactionWarfareComplexCaptured { char_id, site_id, dungeon_type, archetype, system_id, previous_owner, faction, occurred_at, context },
+    FactionWarfareComplexDefended { char_id, site_id, dungeon_type, archetype, system_id, owner, faction, occurred_at, context },
+    FactionWarfareMostDamageKill { char_id, loss_id, killmail_id, attacker, victim, system_id, occurred_at, context },
 }
 
 #[cfg(all(test, feature = "tests-lua"))]

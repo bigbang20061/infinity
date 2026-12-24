@@ -77,6 +77,7 @@ impl System {
 
     fn safe_logoff_conditions(&self, character: i64, ship: i64) -> Vec<&'static str> {
         let mut failed = self.safe_logoff_actor_conditions(character, ship);
+        failed.extend(self.ess_safe_logoff_conditions(character, ship));
         failed.extend(crate::services::combat::safe_logoff::conditions(character, ship));
         if crate::services::exploration::has_active_probes(character) { failed.push(labels::CONDITION_PROBES); }
         failed.extend(crate::services::crimewatch::safe_logoff::conditions(character));

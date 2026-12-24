@@ -58,7 +58,7 @@ impl System {
         // The final pre-payment/activate boundary: an admitted mode cancels
         // the pending warp through the existing stop path with no debit and
         // no WarpFX.
-        if crate::services::effects::active_cycle::mode_locked(self, ship) {
+        if self.structure_access_held(ship) || crate::services::effects::active_cycle::mode_locked(self, ship) {
             self.abort_pending_warp(ship, stamp, collisions);
             return;
         }
@@ -66,7 +66,9 @@ impl System {
             self.abort_pending_warp(ship, stamp, collisions);
             return;
         }
-        if cost == 0.0 {
+        let emergency = self.disconnects.free_warps.remove(&ship).is_some_and(|membership|
+            self.combat_membership_generation(ship) == Some(membership));
+        if cost == 0.0 || emergency {
             if caught {
                 self.activate_shortened_warp(ship, stamp, endpoint);
             } else {

@@ -17,6 +17,9 @@ mod resources;
 #[cfg(all(feature="tests-content",feature="tests-gateway"))]
 #[path = "../../skyhooks/tests/flow.rs"]
 mod skyhook_economy;
+#[cfg(all(feature="tests-content",feature="tests-gateway",feature="tests-services"))]
+#[path = "../../skyhooks/tests/fast.rs"]
+mod skyhook_fast;
 #[cfg(all(feature="tests-content",feature="tests-gateway"))]
 #[path = "../../skyhooks/tests/fixture.rs"]
 mod skyhook_fixture;
@@ -133,6 +136,17 @@ fn skyhook_deploy_claim_acquire_extract_and_hub_loss_player_flow() {
     run_scenario_options(|fixture| Box::pin(skyhook_economy::run(fixture)), Duration::from_secs(14_400), false,Scenario::Economy);
 }
 
+#[cfg(all(feature="tests-content",feature="tests-gateway",feature="tests-services"))]
+#[test]
+#[ignore = "requires dedicated initialized SDE/content and unique fixture evidence; run alone"]
+fn skyhook_fast_replacement() {
+    let start = std::time::Instant::now();
+    let budget = Duration::from_secs(60);
+    run_scenario_options(|f| Box::pin(skyhook_fast::run(f)), budget, false, Scenario::Replacement);
+    skyhook_fast::combat_loss();
+    eprintln!("replacement, independent loss and cold restart took {:?}", start.elapsed());
+}
+
 #[cfg(all(feature="tests-content",feature="tests-gateway"))]
 #[test]
 #[ignore = "requires dedicated initialized SDE/content; real online link duration and pickup; run alone"]
@@ -205,6 +219,8 @@ enum Scenario {
     Reconnaissance,
     #[cfg(all(feature="tests-content",feature="tests-gateway"))]
     Economy,
+    #[cfg(all(feature="tests-content",feature="tests-gateway",feature="tests-services"))]
+    Replacement,
     #[cfg(all(feature="tests-content",feature="tests-gateway"))]
     Combat,
     #[cfg(all(feature="tests-content",feature="tests-gateway"))]

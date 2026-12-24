@@ -18,10 +18,15 @@
 //! or later conversation actions. Mission offers journal at their creation transaction.
 //! Space-agent navigation and links share committed scene coordinates; career
 //! completion is an all-false compatibility query, not career-chain execution.
+//! Effective Alpha clones cannot use level-four-or-higher conversations or actions.
+//! As in `agents.py OpenDialogueWindow`, storyline and research agents are not exempt;
+//! read-only journal and navigation requests remain available.
 use infinity_core::time::{filetime_now};
 use super::*;
 use crate::services::fit::Fit;
 use infinity_social::missions::dialogue::{self, actions, last_action, conversation, keywords, briefing_info};
+/// `clonegrade/const.py`: RESTRICTED_AGENT_LEVEL.
+const RESTRICTED_AGENT_LEVEL: i64 = 4;
 
 async fn objective_info(c: &Client, m: &Mission) -> Result<Value, CallError> {
     if m.kind == Kind::Kill { return Ok(kill_objective_info(c, m).await); }
@@ -43,6 +48,13 @@ async fn view(c: &Client, m: &Mission, agent: &Agent) -> Result<(Value, Value), 
 
 
 async fn do_action(c: &mut Client, agent: &Agent, action: Option<i64>) -> CallResult {
+    if agent.level >= RESTRICTED_AGENT_LEVEL {
+        let me = c.session.int("charid").unwrap_or(0);
+        let state = infinity_service::skills::clone_state(&c.db, me).await?;
+        if state.effective_grade(filetime_now()) == infinity_service::subscriptions::ALPHA {
+            return Err(infinity_service::call::notify_error(messages::missions::ALPHA_AGENT_LEVEL));
+        }
+    }
     if agent.type_id == research::AGENT_TYPE_RESEARCH {
         return research::do_action(c, agent, action).await;
     }
@@ -113,7 +125,10 @@ async fn do_action(c: &mut Client, agent: &Agent, action: Option<i64>) -> CallRe
             let me = c.session.int("charid").unwrap_or(0);
             let db = c.db.clone();
             let sde = c.sde.clone();
-            infinity_social::missions::acceptance::accept(&db, &sde, me, agent, &m,
+            let origin = if (c.login.role | c.world.online_session(me).map_or(0, |session| session.role)) & infinity_core::consts::ROLE_QA != 0 {
+                infinity_service::facts::FactOrigin::Qa
+            } else { infinity_service::facts::FactOrigin::Natural };
+            infinity_social::missions::acceptance::accept(&db, &sde, me, agent, &m, origin,
                 |value, outbox: crate::db::outbox::Outbox| std::future::ready(crate::db::outbox::dispatch_client(value, outbox, c))).await?;
             info!(target: "infinity_server::services::missions::agent_mgr", user = c.login.user_id, "agent {}: mission {} accepted", agent.id, m.mission_id);
             let s = dialogue::says(&c.sde, &m, "messages.mission.accepted.agentsays", messages::MISSION_ACCEPTED_DESTINATION_LOGGED).await?;

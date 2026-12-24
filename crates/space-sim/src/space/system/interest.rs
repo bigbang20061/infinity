@@ -144,6 +144,7 @@ impl System {
     /// static data the admission flag stands alone.
     pub(super) fn roster_global(&self, ball: &Ball) -> bool {
         if !ball.global { return false; }
+        if self.ess_beacon(ball.id) { return true; }
         let Some(group) = self.sde().and_then(|sde| sde.types.get(ball.type_id)).and_then(|ty| ty.group_id) else { return true };
         GLOBAL_GROUPS.contains(&group) || i64::from(group) == infinity_core::consts::GROUP_STATION
     }

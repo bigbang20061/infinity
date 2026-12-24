@@ -33,7 +33,7 @@ async fn scenario(mobile: bool, short: bool) {
         let gate = sde.map.stargate(row.item_id)?;
         let (origin, dest) = (gate.solar_system_id?, gate.dest_solar_system_id?);
         let (a, b) = (sde.map.system(origin)?, sde.map.system(dest)?);
-        let distance = space::dist([a.x?, a.y?, a.z?], [b.x?, b.y?, b.z?]) / 9_460_730_472_580_800.0;
+        let distance = space::dist([a.x?, a.y?, a.z?], [b.x?, b.y?, b.z?]) / infinity_core::consts::random_jump::METERS_PER_LIGHT_YEAR;
         let raw = distance * sde.types.attribute(hull, ATTR_JUMP_FUEL_AMOUNT)?;
         (origin != dest && legal(origin) && legal(dest) && distance > 0.0
             && distance <= sde.types.attribute(hull, ATTR_JUMP_RANGE)?

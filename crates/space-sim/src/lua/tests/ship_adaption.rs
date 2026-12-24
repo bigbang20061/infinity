@@ -1,4 +1,5 @@
 pub(crate) mod fixture;
+mod complete;
 
 use super::*;
 use marshal::Value;
@@ -113,8 +114,8 @@ async fn real_script_reads_and_unquoted_injection() {
     let zeros = [fixture.chip, fixture.chip2, fixture.chip_unquoted].map(|type_id| Chip { type_id, quantity: 0 });
     for (method, args, expected) in [
         ("fetch_user_data", vec![], protocol::encode_content_text(Response::User { identity: identity(), chips: &zeros }).unwrap()),
-        ("fetch_tree_data", vec![Value::Int(1)], protocol::encode_content_text(Response::Tree { identity: identity(), tree: 1 }).unwrap()),
-        ("fetch_missions", vec![], protocol::encode_content_text(Response::Mission { identity: identity() }).unwrap()),
+        ("fetch_tree_data", vec![Value::Int(1)], protocol::encode_content_text(Response::Tree { identity: identity(), tree: 1, nodes: &[], consumed: &[] }).unwrap()),
+        ("fetch_missions", vec![], protocol::encode_content_text(Response::Mission { identity: identity(), missions: &[], active: None }).unwrap()),
     ] {
         assert_eq!(rpc(&mut client, &fixture.host, method, &args).await.unwrap(), Value::None);
         let packet = client.outbox.pop().unwrap();

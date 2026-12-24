@@ -9,6 +9,21 @@ use super::{Ball, collision, FLAG_FREE, FLAG_GLOBAL,
 use marshal::Value;
 
 impl Ball {
+    /// Effective live affiliation or immutable loot-root snapshot in the slim.
+    pub(crate) fn war_faction_id(&self) -> Option<i64> {
+        self.slim.iter().find(|(key, _)| *key == "warFactionID").and_then(|(_, value)| value.as_int())
+    }
+
+    /// Replace the single militia slim field at admission or committed refresh.
+    pub(crate) fn set_war_faction_id(&mut self, faction: Option<i64>) {
+        let value = faction.map_or(Value::None, Value::Int);
+        if let Some((_, current)) = self.slim.iter_mut().find(|(key, _)| *key == "warFactionID") {
+            *current = value;
+        } else {
+            self.slim.push(("warFactionID", value));
+        }
+    }
+
     pub(super) fn flags(&self, collisions: bool) -> u8 {
         (if self.free { FLAG_FREE } else { 0 })
             | (if self.global { FLAG_GLOBAL } else { 0 })
@@ -28,7 +43,7 @@ impl Ball {
         if self.mode != MODE_RIGID {
             o.extend_from_slice(&self.mass.to_le_bytes());
             o.push(self.cloak); // isCloaked
-            o.extend_from_slice(&(-1i64).to_le_bytes()); // harmonic
+            o.extend_from_slice(&self.harmonic().to_le_bytes());
             o.extend_from_slice(&(self.corp_id as i32).to_le_bytes());
             o.extend_from_slice(&(self.alliance_id as i32).to_le_bytes());
         }
@@ -83,7 +98,9 @@ impl Ball {
             fields.push(("charID", Value::Int(ch)));
             fields.push(("corpID", Value::Int(self.corp_id)));
             fields.push(("allianceID", if self.alliance_id > 0 { Value::Int(self.alliance_id) } else { Value::None }));
-            fields.push(("warFactionID", Value::None));
+            if !self.slim.iter().any(|(key, _)| *key == "warFactionID") {
+                fields.push(("warFactionID", Value::None));
+            }
             if !self.slim.iter().any(|(k, _)| *k == "securityStatus") {
                 fields.push(("securityStatus", Value::Float(0.0)));
             }

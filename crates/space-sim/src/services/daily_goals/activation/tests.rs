@@ -70,13 +70,13 @@ async fn real_host_reuses_retained_pin_for_day_and_month() {
     let version = format!("activation-pin-test-{id}");
     let root = std::env::temp_dir().join(format!("daily-activation-pin-{id}"));
     std::fs::create_dir_all(root.join("content/daily_goals/data")).unwrap();
-    let registration = include_str!("../../../../lua/daily_goals.lua").replace("content_version = \"1\"", &format!("content_version = \"{version}\""));
-    let data = include_str!("../../../../lua/content/daily_goals/data/daily_goals.json").replacen("\"version\": \"1\"", &format!("\"version\": \"{version}\""), 1);
+    let registration = include_str!("../../../../lua/daily_goals.lua").replace("content_version = \"3\"", &format!("content_version = \"{version}\""));
+    let data = include_str!("../../../../lua/content/daily_goals/data/daily_goals.json").replacen("\"version\": \"3\"", &format!("\"version\": \"{version}\""), 1);
     std::fs::write(root.join("daily_goals.lua"), registration).unwrap();
     std::fs::write(root.join("content/daily_goals/policy.lua"), include_bytes!("../../../../lua/content/daily_goals/policy.lua")).unwrap();
     std::fs::write(root.join("content/daily_goals/data/daily_goals.json"), data).unwrap();
     crate::services::tests::fixture::install_required_killmark_content(&root);
-    let mut config = infinity_config::Config::default();
+    let mut config = infinity_config::Config::load(std::mem::size_of::<crate::dao::mining_ledger::progress::ProgressLog>()).unwrap();
     config.lua.enabled = true;
     config.lua.scripts_dir = root.to_string_lossy().into_owned();
     crate::lua::initialize_content(&config.lua, &db, &sde).await.unwrap();

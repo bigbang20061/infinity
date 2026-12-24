@@ -14,6 +14,7 @@ fn inputs(at: i64) -> CharacterInputs {
         attributes: Some(vec![(1, 10.0)]),
         trained: vec![Skill { type_id: 7, level: 5, skill_points: 8000 }],
         installations: vec![],
+        adaption: Default::default(),
         brain: vec![
             BrainInput { item: BrainItem { item_id: 11, type_id: 2, flag_id: FLAG_IMPLANT,
                 slot: None, activated_at: None, expires_at: None, effect_ids: None }, overrides: vec![] },

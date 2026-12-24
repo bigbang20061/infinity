@@ -346,10 +346,20 @@ impl Payout {
         let this = payout.clone();
         let world_post = world.clone();
         let shared_post = shared.clone();
+        let sde = world.sde().clone();
+        let mut ess_audiences = std::collections::BTreeMap::new();
+        for row in &preimage {
+            if sde.ess.systems().binary_search(&row.system_id).is_ok() {
+                ess_audiences.insert(row.system_id, crate::services::ess::timers::audience(world, row.system_id).await);
+            }
+        }
+        let ess_audiences = Arc::new(ess_audiences);
         let result = db.transaction(
             move |tx, outbox: &mut Outbox| {
                 let expected = preimage.clone();
                 let writer = writer.clone();
+                let sde = sde.clone();
+                let ess_audiences = ess_audiences.clone();
                 Box::pin(async move {
                     lock_character(tx, batch.character_id).await.map_err(db_err)?;
                     let rows = npc_bounties::for_character(tx, batch.character_id).await.map_err(db_err)?;
@@ -366,7 +376,10 @@ impl Payout {
                         gain = gain.merge(row.security_gain);
                     }
                     for row in &rows {
-                        infinity_economy::bounty::npc_money::credit_in(tx, outbox, batch.character_id, row.system_id, row.amount, now).await?;
+                        crate::services::ess::settlement::credit_in(
+                            tx, outbox, &sde, batch.character_id, row.system_id, row.amount, now,
+                            ess_audiences.get(&row.system_id).map_or(&[], Vec::as_slice),
+                        ).await?;
                     }
                     let gained = crimewatch::settle_npc_gain(tx, outbox, &writer, batch.character_id, kills, legacy, gain).await?;
                     if npc_bounties::delete_batch(tx, batch).await.map_err(db_err)? != expected.len() as u64 {
@@ -385,6 +398,7 @@ impl Payout {
                     Self::begin_paid(&this, &shared);
                     let _ = Self::publish(&this, &world).await;
                     dispatch_world((), outbox, &world)?;
+                    crate::scheduler::wake();
                     Ok(gained)
                 }
             },

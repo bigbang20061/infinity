@@ -15,9 +15,12 @@
 //! window; an illegal kill costs those aggressors more security status. Killing NPCs that carry
 //! a bounty slowly raises it. Security adjustments and CONCORD response delays are configurable.
 //! CONCORD responses use the crime system's actor timer; character expiry timers
-//! follow pilots across systems and stations on Tokio tasks. These timers and flags
-//! are in memory; at startup active persisted kill rights restore their suspect flags
-//! without extending their deadlines. Other timers and flags are lost on restart.
+//! follow pilots across systems and stations on Tokio tasks. At startup active
+//! persisted kill rights restore their suspect flags without extending them.
+//! Explicit filament travel persists a PvP floor in game.characters, restored
+//! into this same timer engine by GetClientStates and included in admission
+//! snapshots before that request. Ordinary combat timers stay transient and
+//! never write the database; other timers and flags are lost on restart.
 //! Six character deadlines (weapons, PvP, NPC, criminal, suspect and
 //! disapproval) follow pilots across systems and stations on one Tokio expiry
 //! worker per live (character, kind); start, restart, shorten and clear switch
@@ -70,6 +73,7 @@ mod duels;
 pub(crate) mod killmails;
 pub(crate) mod asset_report;
 pub(crate) mod timers;
+pub(crate) mod pvp;
 pub(crate) mod safety;
 pub(crate) mod assistance;
 pub(crate) mod consequences;
@@ -313,9 +317,11 @@ pub(crate) async fn classify(db: &Db, world: &Arc<World>, system: i64, attacker:
     let friendly = world.with(system, move |s| {
         let inputs = |character| {
             let ship = s.pilot_ball(character)?;
-            s.current_law_owner(ship.id)
+            s.current_law_inputs(ship.id)
         };
-        inputs(attacker).zip(inputs(victim)).is_some_and(|(source, target)| friendly_fire_legal(source, target, now))
+        inputs(attacker).zip(inputs(victim)).is_some_and(|(source, target)|
+            infinity_core::consts::facwar::is_combat_enemy(source.war_faction_id, target.war_faction_id)
+                || friendly_fire_legal(&source.owner, &target.owner, now))
     }).await.unwrap_or(false);
     if friendly { return Ok(false); }
     let policy = &infinity_config::game().crimewatch;
@@ -331,6 +337,7 @@ pub(crate) async fn classify(db: &Db, world: &Arc<World>, system: i64, attacker:
 pub(crate) fn admit(source: &crate::space::combat::law::LawInputs, target: &crate::space::combat::law::LawInputs, now: i64, system_security: f64, effect: i64) -> Result<Option<crate::lua::events::combat::AcceptedOwner>, crate::space::combat_facts::Refusal> {
     let crate::space::combat::law::OwnerKind::Character { character, corporation, alliance, .. } = &source.owner else { return Ok(None); };
     if effect <= 0 { return Err(crate::space::combat_facts::Refusal::SafetyUnavailable); }
+    if infinity_core::consts::facwar::is_combat_enemy(source.war_faction_id, target.war_faction_id) { return Ok(None); }
     if friendly_fire_legal(&source.owner, &target.owner, now) { return Ok(None); }
     let source_ids = [*character, *corporation, alliance.unwrap_or(0)];
     let (owner, target_ids, security, target_character) = match &target.owner {

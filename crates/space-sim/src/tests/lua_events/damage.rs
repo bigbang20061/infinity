@@ -1,4 +1,5 @@
 //! Damage producer acceptance through the shared Lua observer.
+//! Lethal damage uses a real medical home and the shared fixture teardown removes recovery custody.
 use std::{future::Future, sync::Arc, time::Duration};
 use serde_json::json;
 use infinity_core::{
@@ -92,9 +93,12 @@ pub(super) async fn run(ctx: &super::Context) {
     let charge = sde.types.iter().find(|t| t.category_id == Some(CATEGORY_CHARGE)
         && t.attribute(ATTR_AOE_CLOUD_SIZE).is_some_and(|v| v > 0.0)).expect("missile charge type").type_id;
     let mut cursor = ctx.events().await.len();
+    let home = sde.map.stations().find_map(|station|
+        infinity_social::character::home_station::resolve(sde, station.station_id).ok()
+    ).expect("SDE medical home").station_id;
     let (account, pilot, ship, unpiloted, source): (i64, i64, i64, i64, i64) = db.transaction(|tx, _: &mut ()| Box::pin(async move {
         let account = tx.query_one("INSERT INTO game.accounts (user_name,password_hash,role) VALUES ('event-damage-' || nextval('game.accounts_user_id_seq')::text,$1,0) RETURNING user_id", &[&&b"fixture"[..]]).await?.get("user_id");
-        let pilot = tx.query_one("INSERT INTO game.characters (user_id,name,race_id,bloodline_id,gender_id,corporation_id) VALUES ($1,'event-damage-' || nextval('game.characters_character_id_seq')::text,1,1,1,1) RETURNING character_id", &[&account]).await?.get("character_id");
+        let pilot = tx.query_one("INSERT INTO game.characters (user_id,name,race_id,bloodline_id,gender_id,corporation_id,home_station_id) VALUES ($1,'event-damage-' || nextval('game.characters_character_id_seq')::text,1,1,1,1,$2) RETURNING character_id", &[&account, &home]).await?.get("character_id");
         let ship = infinity_storage::dao::items::creation::positioned(tx, hull, pilot, SYSTEM, [0.0; 3]).await?;
         let unpiloted = infinity_storage::dao::items::creation::positioned(tx, hull, pilot, SYSTEM, [0.0; 3]).await?;
         let source = infinity_storage::dao::items::creation::positioned(tx, npc_type, pilot, SYSTEM, [1.0, 0.0, 0.0]).await?;
@@ -248,8 +252,8 @@ pub(super) async fn run(ctx: &super::Context) {
     db.execute("DELETE FROM game.map_events WHERE source=$1 AND source_id IN (SELECT kill_id FROM game.killmails WHERE victim_item_id=$2)", &[&(infinity_storage::dao::map_telemetry::EventSource::Killmail as i16), &ship]).await.unwrap();
     db.execute("DELETE FROM game.notifications WHERE receiver_id=$1", &[&pilot]).await.unwrap();
     db.execute("DELETE FROM game.killmails WHERE victim_item_id=$1", &[&ship]).await.unwrap();
-    db.execute("DELETE FROM game.items WHERE owner_id=$1", &[&pilot]).await.unwrap();
-    db.execute("DELETE FROM game.characters WHERE character_id=$1", &[&pilot]).await.unwrap();
-    db.execute("DELETE FROM game.accounts WHERE user_id=$1", &[&account]).await.unwrap();
+    crate::services::tests::fixture::cleanup(db, crate::services::tests::fixture::Fixture {
+        account, character: pilot,
+    }).await.unwrap();
     if let Err(panic) = result { std::panic::resume_unwind(panic); }
 }

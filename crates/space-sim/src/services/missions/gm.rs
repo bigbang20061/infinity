@@ -27,8 +27,9 @@ pub(crate) async fn force_complete(c: &mut Client, agent: Option<i64>) -> Result
     let db = c.db.clone();
     let sde = c.sde.clone();
     let _market = infinity_economy::market::lock().await;
+    let instances = missions.iter().map(|mission| (mission.agent_id, mission.mission_id, mission.accepted_at)).collect();
     let client = &mut *c;
-    infinity_social::missions::gm::satisfy_goods(&db, &sde, identity, goods, clears,
+    infinity_social::missions::gm::satisfy_goods(&db, &sde, identity, goods, clears, instances,
         move |(), outbox: Outbox<(i64, i64)>| {
             async move {
                 let world = client.world.clone();

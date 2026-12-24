@@ -4,6 +4,8 @@
 use super::*;
 use infinity_sde::space_components::cyno::{TYPE_MOBILE_CYNOSURAL_BEACON, TYPE_COVERT_MOBILE_CYNOSURAL_BEACON};
 use infinity_core::consts::dogma::{ATTR_REQUIRED_SKILLS, ATTR_REQUIRED_SKILL_LEVELS};
+#[path = "../../../tests/organization_capture.rs"]
+mod map_capture;
 
 async fn start_beacon_content_host() {
     start_content_host().await;
@@ -127,6 +129,12 @@ async fn published_beacons_launch_activate_discover_refuse_scoop_and_leave_fleet
             }
         }).await.expect("real component activation deadlines");
         assert_eq!(active, deployed.iter().copied().collect());
+        let map_call = Call { request: None, service: "map", method: "GetBeaconCount", args: &[], kwargs: &Value::None, bound: false, bind_params: None };
+        let count = crate::services::dispatch(&mut f.client, &map_call).await.unwrap();
+        assert_eq!(count, Value::Dict(vec![(Value::Int(f.system), Value::Int(1))]), "only the ordinary mobile beacon is shown");
+        map_capture::record("services::ship::deployables::tests::cyno::published_beacons_launch_activate_discover_refuse_scoop_and_leave_fleet",
+            "map-active", &count, serde_json::json!({"charid":f.owner,"fleetid":fleet_id}),
+            serde_json::json!({"service":"map","method":"GetBeaconCount","args":[],"system":f.system,"expected_count":1}), None);
         let bind = Value::Int(fleet_id);
         let init = Call { request: None, service: "fleetObjectHandler", method: "GetInitState", args: &[], kwargs: &Value::None, bound: true, bind_params: Some(&bind) };
         crate::services::fleets::dispatch(&mut f.client, &init).await.unwrap().unwrap();
@@ -147,6 +155,11 @@ async fn published_beacons_launch_activate_discover_refuse_scoop_and_leave_fleet
             if event == "OnFleetJumpBeaconDeployableChange" && args[4] == Value::Bool(false) { removed.insert(args[0].as_int().unwrap()); }
         }
         assert_eq!(removed, active);
+        let count = crate::services::dispatch(&mut f.client, &map_call).await.unwrap();
+        assert_eq!(count, Value::Dict(vec![]), "leaving the fleet revokes map visibility");
+        map_capture::record("services::ship::deployables::tests::cyno::published_beacons_launch_activate_discover_refuse_scoop_and_leave_fleet",
+            "map-left-fleet", &count, serde_json::json!({"charid":f.owner}),
+            serde_json::json!({"service":"map","method":"GetBeaconCount","args":[],"system":f.system,"expected_count":0}), None);
         let next_fleet = fleet(&mut f.client).await;
         assert_ne!(next_fleet, fleet_id);
         let next_bind = Value::Int(next_fleet);

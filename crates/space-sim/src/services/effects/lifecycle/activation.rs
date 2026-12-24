@@ -214,20 +214,25 @@ pub(in crate::services::effects) async fn admit_activation(
     // effective values only after that publication, without reloading the fit.
     let capture_cx = cx.clone();
     let activation = Activation { effect: effect.clone(), module: Module { id: item_id, type_id: module.type_id, flag: module.flag_id }, target, aim };
-    let (bank, damage, active, security, duration_ms, disallow_repeat, active_check, activation_check) = world.with(cx.system_id, move |s| s.with_combat_fit(ship, move |fit, _, _| {
-        let master = activation.module.id;
-        let security = super::security_class_check(fit.dogma.sde(), &fit.dogma, master, capture_cx.system_id);
-        let duration = activation.effect.attribute(EffectAttribute::Duration).map(|a| fit.dogma.value(Key::Module(master), a))
-            .unwrap_or(DEFAULT_MODULE_DURATION_MS).max(MIN_MODULE_DURATION_MS);
-        let disallow_repeat = fit.dogma.value(Key::Module(master), ATTR_DISALLOW_REPEATING_ACTIVATION) > 0.0;
-        let activating = if grouped { bank.as_slice() } else { std::slice::from_ref(&master) };
-        let active_check = match &active {
-            Ok(active) => super::super::fitting::validate_active(fit.dogma.sde(), &fit.dogma, active, activating),
-            Err(_) => Ok(()),
-        };
-        let activation_check = on_activate(&capture_cx, fit, &activation);
-        (bank, damage, active, security, duration, disallow_repeat, active_check, activation_check)
-    })).await.flatten().ok_or_else(|| notify_error(messages::combat::INVALID_MODULE))?;
+    let (bank, damage, active, security, duration_ms, disallow_repeat, active_check, activation_check) = world.with(cx.system_id, move |s| {
+        if super::field_restricted(&activation.effect) && super::field_blocks(s, ship, target) {
+            return None;
+        }
+        s.with_combat_fit(ship, move |fit, _, _| {
+            let master = activation.module.id;
+            let security = super::security_class_check(fit.dogma.sde(), &fit.dogma, master, capture_cx.system_id);
+            let duration = activation.effect.attribute(EffectAttribute::Duration).map(|a| fit.dogma.value(Key::Module(master), a))
+                .unwrap_or(DEFAULT_MODULE_DURATION_MS).max(MIN_MODULE_DURATION_MS);
+            let disallow_repeat = fit.dogma.value(Key::Module(master), ATTR_DISALLOW_REPEATING_ACTIVATION) > 0.0;
+            let activating = if grouped { bank.as_slice() } else { std::slice::from_ref(&master) };
+            let active_check = match &active {
+                Ok(active) => super::super::fitting::validate_active(fit.dogma.sde(), &fit.dogma, active, activating),
+                Err(_) => Ok(()),
+            };
+            let activation_check = on_activate(&capture_cx, fit, &activation);
+            (bank, damage, active, security, duration, disallow_repeat, active_check, activation_check)
+        })
+    }).await.flatten().ok_or_else(|| notify_error(messages::combat::INVALID_MODULE))?;
     security?;
     let festival = if super::super::festival::launcher_in_scope(cx.world.sde(), module.type_id) {
         let (ship, owner, system, module_ref) = (cx.ship_id, cx.char_id, cx.system_id, Module { id: item_id, type_id: module.type_id, flag: module.flag_id });

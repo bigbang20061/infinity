@@ -2,10 +2,12 @@
 //! maintenance closure. Callers hold the economy guard and alliance admission,
 //! and have checked that no members remain. Sovereignty owns Hub/policy cleanup;
 //! the existing bill ledger owns debt.
+//! Militia enrollment and its durable deadline retire in this same transaction.
 use super::*;
 
 pub async fn close_empty(db: &(impl Executor + ?Sized), outbox: &mut impl AllianceEffects, alliance: i64, now: i64) -> Result<(), CallError> {
     outbox.close_empty_alliance(db, alliance).await?;
+    crate::facwar::organizations::retire_in(db, outbox, alliance).await?;
     let applications = dao::applications(db, dao::ApplicationFilter::Alliance(alliance)).await.map_err(db_err)?;
     dao::close_alliance(db, alliance).await.map_err(db_err)?;
     dao::delete_alliance_applications(db, alliance).await.map_err(db_err)?;

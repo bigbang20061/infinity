@@ -77,6 +77,8 @@ impl SalvageConfig {
 pub struct GameConfig {
     /// Bounty and kill-right policy.
     pub bounty: super::bounty::BountyConfig,
+    /// Encounter Surveillance System banking and dynamic bounty policy.
+    pub ess: super::ess::EssConfig,
     /// Map history retention and maintenance policy.
     pub map: super::map::MapConfig,
     /// Resource policy for permanent shared settings.
@@ -117,6 +119,10 @@ pub struct GameConfig {
     pub exploration: world::ExplorationConfig,
     /// Fleet seat retention policy.
     pub fleets: social::FleetsConfig,
+    /// Random-jump filament safety policy.
+    pub random_jump: super::random_jump::RandomJumpConfig,
+    /// Faction warfare organization transitions and member admission policy.
+    pub facwar: super::facwar::FacwarConfig,
     /// Corporations policy.
     pub corporations: social::CorporationsConfig,
     /// Contracts policy.
@@ -146,6 +152,7 @@ pub struct GameConfig {
 impl GameConfig {
     pub fn validate(&self, progress_log_size: usize) -> Result<()> {
         self.bounty.validate()?;
+        self.ess.validate()?;
         self.map.validate()?;
         self.shared_settings.validate()?;
         self.accounts.validate()?;
@@ -166,6 +173,7 @@ impl GameConfig {
         self.salvage.validate()?;
         self.exploration.validate()?;
         self.fleets.validate()?;
+        self.facwar.validate()?;
         self.corporations.validate()?;
         self.contracts.validate()?;
         self.clones.validate()?;

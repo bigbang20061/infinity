@@ -1,6 +1,7 @@
 //! Current persistent debris and positioned loot-container scene projection.
-//! Durable items, loss lifecycle metadata where present, and CW2 rights remain
-//! authoritative; expired loss roots are never recreated from a kill report.
+//! Durable items, loss lifecycle metadata where present, CW2 rights and the
+//! immutable birth militia remain authoritative; expired loss roots are never
+//! recreated from a kill report and owner retirement never changes root identity.
 //! This projection does not load cold systems or generate loot.
 use super::World;
 
@@ -28,6 +29,7 @@ impl World {
         } else if let Some(stored) = &root.rights {
             ball.slim.push(("lootRights", crate::services::crimewatch::loot::rights_value(&stored.rights)));
         }
+        ball.set_war_faction_id(root.war_faction_id);
         Ok(ball)
     }
 

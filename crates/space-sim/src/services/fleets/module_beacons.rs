@@ -78,3 +78,15 @@ pub(crate) fn target(caller: i64, owner: i64, system: i64, field: i64) -> Option
     if beacon.system != system || beacon.field != field || beacon.generation.load(std::sync::atomic::Ordering::Acquire) { return None; }
     Some((beacon.module, beacon.generation.clone()))
 }
+
+/// Live source generations visible through the caller's current fleet.
+/// The map reader also checks actor visibility; covert fields are not global.
+pub(crate) fn map_fields(caller: i64) -> Vec<(i64, i64)> {
+    let st = state();
+    let Some(&fleet) = st.of.get(&caller) else { return Vec::new() };
+    if !st.is_member(fleet, caller) { return Vec::new(); }
+    let Some(group) = st.fleets.get(&fleet) else { return Vec::new() };
+    group.module_beacons.iter().filter(|(owner, beacon)| st.is_member(fleet, **owner)
+        && !beacon.generation.load(std::sync::atomic::Ordering::Acquire))
+        .map(|(_, beacon)| (beacon.system, beacon.field)).collect()
+}

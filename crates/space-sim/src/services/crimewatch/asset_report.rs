@@ -14,6 +14,17 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    /// Towers checkpoint HP rather than keeping a ship combat ledger.
+    /// Attribute only the observed final impact, never the entire tower HP.
+    pub(crate) fn tower(corporation: i64, final_character: Option<i64>, final_ship_type: Option<i32>,
+        final_weapon_type: Option<i32>, damage: f64) -> Self {
+        let attackers = final_character.into_iter().map(|id| (id, Contribution {
+            damage, ship_type: final_ship_type.unwrap_or_default(),
+            weapon_type: final_weapon_type.unwrap_or_default(), illegal: false,
+        })).collect();
+        Self { corporation, attackers, final_character, final_ship_type, final_weapon_type }
+    }
+
     pub(crate) fn capture(snapshot: &crate::space::combat::FirstLethalSnapshot) -> Self {
         Self {
             corporation: snapshot.corp_id,

@@ -1,5 +1,7 @@
 //! Closed standing authority and loyalty mutations over game.standings and game.lp_balances.
 //! Mirrors standingsvc and loyaltyPointStore; runtime event delivery remains caller-owned.
+//! Natural mission and faction-warfare personal LP credits emit the actual credited
+//! amount after caller-owned reward-tax settlement; corporation tax credits do not earn progress.
 use infinity_service::{call::{db_err, notify_error, CallError}, facts::{FactContext, FactOrigin}, outbox::Notifications};
 use infinity_storage::Executor;
 use infinity_core::messages;
@@ -13,7 +15,7 @@ pub mod gm;
 pub mod standing_mgr;
 pub mod lp_svc;
 pub mod policy;
-mod corporation;
+pub mod corporation;
 
 /// Client standings convention: absolute standing limit.
 pub const STANDING_LIMIT: f64 = 10.0;
@@ -60,14 +62,14 @@ pub struct LoyaltyMutation {
 }
 
 /// Change an owner's LP and queue the appropriate post-commit notification.
-/// Zero amount or missing issuer is a no-op; only natural character mission LP earns a fact.
+/// Zero amount or missing issuer is a no-op; natural character mission and FW LP earn a fact.
 pub async fn change_lp(db: &(impl Executor + ?Sized), outbox: &mut (impl LoyaltyEvents + ?Sized), owner: i64, issuer: i64, amount: i64, corporation: bool, mut mutation: LoyaltyMutation) -> Result<Option<i64>, CallError> {
     if amount == 0 || issuer == 0 { return Ok(None); }
     let Some(after) = infinity_storage::dao::wallets::loyalty::add(db, owner, issuer, amount).await.map_err(db_err)? else {
         let before = lp_balance(db, owner, issuer).await?;
         return Err(notify_error(&messages::loyalty_balance_message(before)));
     };
-    if !corporation && amount > 0 && issuer != infinity_core::consts::CORP_HERALDRY && mutation.reason == LoyaltyReason::MissionReward && mutation.context.origin == FactOrigin::Natural {
+    if !corporation && amount > 0 && issuer != infinity_core::consts::CORP_HERALDRY && matches!(mutation.reason, LoyaltyReason::MissionReward | LoyaltyReason::FactionWarfare) && mutation.context.origin == FactOrigin::Natural {
         let org = infinity_storage::dao::characters::members::organization(db, owner).await.map_err(db_err)?;
         mutation.context.corporation_id = org.as_ref().map(|o| o.corporation_id);
         mutation.context.alliance_id = org.and_then(|o| o.alliance_id);
@@ -84,3 +86,5 @@ pub async fn change_lp(db: &(impl Executor + ?Sized), outbox: &mut (impl Loyalty
 pub async fn add_lp(db: &(impl Executor + ?Sized), outbox: &mut (impl LoyaltyEvents + ?Sized), char_id: i64, corp: i64, amount: i64, mutation: LoyaltyMutation) -> Result<(), CallError> {
     change_lp(db, outbox, char_id, corp, amount, false, mutation).await.map(|_| ())
 }
+
+#[cfg(test)] mod tests;

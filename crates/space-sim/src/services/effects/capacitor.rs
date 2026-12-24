@@ -3,14 +3,15 @@
 //! effect metadata determine amounts and falloff. Cycles consume the typed packet
 //! captured from the resident fit; a database fit is only read by cold validation.
 //! Accepted player assistance propagates remaining Crimewatch deadlines;
-//! NPC assistance remains unaffected.
+//! NPC assistance remains unaffected. Targeted fitted results reserve the shared
+//! combat action budget and checkpoint actual accepted energy, never requests.
 use std::future::Future;
 use super::lifecycle::{Cycle, CycleOutcome, Module};
 use super::registry::{Effect, EffectFlag};
 use super::{parameters::{MasterPacket, MemberInputs}, range::range_multiplier, weapons::consume_charge, EffectKind};
 use infinity_core::consts::{CATEGORY_DRONE, CATEGORY_ENTITY, CATEGORY_SHIP};
 use infinity_core::messages;
-use crate::services::combat::{Ctx, groups_health::{capacitor_snapshot, drain_exact_guarded, inject, inject_guarded, NpcCapacitorGuard}, targeting_charges::targets_of};
+use crate::services::combat::{Ctx, groups_health::{apply_capacitor_effect, inject, NpcCapacitorGuard}, targeting_charges::targets_of};
 use infinity_service::call::{user_error, CallError};
 use crate::space::{dist, MODE_WARP};
 use marshal::Value;
@@ -60,12 +61,12 @@ pub(super) fn validate(cx: &Ctx, module: &Module, effect: &Effect, target: Optio
     }
 }
 
-pub(super) fn nos_allowed(source_level: f64, source_capacity: f64, target_level: f64, target_capacity: f64, override_enabled: bool) -> bool {
+pub(in crate::services) fn nos_allowed(source_level: f64, source_capacity: f64, target_level: f64, target_capacity: f64, override_enabled: bool) -> bool {
     override_enabled || (source_capacity > 0.0 && target_capacity > 0.0 && target_level / target_capacity > source_level / source_capacity)
 }
 
 pub(super) async fn start(cx: &Ctx, cycle: &mut Cycle) -> Result<CycleOutcome, CallError> {
-    let module = &cycle.modules[0];
+    let module = cycle.modules[0].clone();
     let Some(MasterPacket::Capacitor(packet)) = cycle.inputs.frame.as_ref().map(|frame| &frame.packet) else {
         return Err(CallError::Internal(anyhow::anyhow!("capacitor cycle captured without capacitor inputs")));
     };
@@ -103,29 +104,12 @@ pub(super) async fn start(cx: &Ctx, cycle: &mut Cycle) -> Result<CycleOutcome, C
             return Ok(CycleOutcome::Stop("activation lost"));
         };
         Some(attempt)
-    } else { None };
-    let offense = attempt.map(|attempt| (attempt, cycle.illegal));
-    match cycle.effect.kind {
-        EffectKind::Neutralizer => {
-            let amount = amount.max(0.0) * scale;
-            drain_exact_guarded(&cx.db, &cx.world, cx.system_id, target, amount, resistance_attribute, guard, offense).await?;
-        }
-        EffectKind::Nosferatu => {
-            let Some(source) = capacitor_snapshot(&cx.db, &cx.world, cx.system_id, cx.ship_id).await? else { return Ok(CycleOutcome::Stop("source lost")); };
-            let Some(victim) = capacitor_snapshot(&cx.db, &cx.world, cx.system_id, target).await? else { return Ok(super::lifecycle::target_loss(cycle).await); };
-            if nos_allowed(source.level, source.capacity, victim.level, victim.capacity, nos_override) {
-                let amount = amount.max(0.0) * scale;
-                if let Some((drained, _)) = drain_exact_guarded(&cx.db, &cx.world, cx.system_id, target, amount, resistance_attribute, guard, offense).await? {
-                    inject(&cx.db, &cx.world, cx.system_id, cx.ship_id, drained).await?;
-                }
-            }
-        }
-        EffectKind::CapTransfer => {
-            let amount = amount.max(0.0) * scale;
-            inject_guarded(&cx.db, &cx.world, cx.system_id, target, amount, resistance_attribute, guard).await?;
-        }
-        _ => unreachable!("not a capacitor effect"),
-    }
+    } else {
+        super::lifecycle::combat_source::prepare_combat_source(cycle, module.id, Some(module.type_id)).await?
+    };
+    let Some(attempt) = attempt else { return Ok(CycleOutcome::Stop("activation lost")); };
+    apply_capacitor_effect(&cx.world, cx.system_id, target, amount.max(0.0) * scale,
+        resistance_attribute, guard, cycle.effect.kind, nos_override, attempt, cycle.illegal).await?;
     Ok(CycleOutcome::Continue)
 }
 

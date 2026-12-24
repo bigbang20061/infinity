@@ -208,7 +208,7 @@ impl System {
     /// projection. Current placement always updates; ready moves only for
     /// born tokens, and only a real bubble change marks rosters or ego
     /// bindings dirty — a same-bubble box hop is not a roster change.
-    pub(super) fn refresh_scene_location(&mut self, id: i64) {
+    pub(in crate::space) fn refresh_scene_location(&mut self, id: i64) {
         let Some(ball) = self.balls.get(&id) else { return };
         let (pos, cloak) = (ball.pos, ball.cloak);
         let global = self.membership.globals.contains(&id);

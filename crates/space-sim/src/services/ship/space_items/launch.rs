@@ -226,9 +226,11 @@ async fn run(c: &Client, current: Current, mut ids: Vec<i64>, physical: Option<i
                     }
                 }
                 let mut published = Vec::with_capacity(roots.len());
+                let faction = infinity_social::facwar::membership::resolve_in(tx, character).await?.faction_id;
                 for (state, id) in roots {
                     loot_rights::insert(tx, id, &LootRights { owner,
                         corporation: (rights_caller.corporation != 0).then_some(rights_caller.corporation), fleet: rights_caller.fleet, abandoned: false }).await.map_err(db_err)?;
+                    infinity_storage::dao::items::facwar::capture(tx, id, faction).await.map_err(db_err)?;
                     let item = load_items(tx, &sde, ItemQuery::Id(id)).await.map_err(db_err)?.pop().ok_or_else(refused)?;
                     outbox.notify_pilot(character, "OnItemChange", vec![infinity_service::items::item_row(&item), Value::Dict(vec![]), Value::None]);
                     published.push((state, item));

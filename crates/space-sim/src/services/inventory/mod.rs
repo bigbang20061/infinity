@@ -25,6 +25,21 @@ use infinity_service::call::{Call, CallResult};
 pub(super) mod gm;
 pub(crate) mod expert_systems;
 pub(crate) mod holds;
+
+/// Physical orbital cargo may move only through the authorized office transaction.
+fn reject_orbital_move(ty: i32, from: &[infinity_storage::dao::items::deliveries::Ancestor], to: &[infinity_storage::dao::items::deliveries::Ancestor]) -> Result<(), infinity_service::call::CallError> {
+    use infinity_storage::dao::customs::{POCO, GANTRY, INTERBUS};
+    // A packaged skyhook is normal cargo. Only a deployed parent owns orbital bays.
+    const SKYHOOK: i32 = 81080;
+    const SILO: i32 = 81933;
+    if matches!(ty, POCO | GANTRY | INTERBUS) || from.iter().chain(to).any(|a| {
+        matches!(a.type_id, POCO | GANTRY | INTERBUS)
+            || (a.singleton && matches!(a.type_id, SKYHOOK | SILO))
+    }) {
+        return Err(infinity_service::call::notify_error(infinity_core::messages::ITEM_NOT_AT_ORIGINAL_LOCATION));
+    }
+    Ok(())
+}
 pub(crate) mod deployable_access;
 pub(crate) mod hold_storage;
 pub(crate) mod movement;

@@ -1,6 +1,7 @@
 //! Corporation registry, membership, governance and ledger business for the corporation UI.
 //! Reads the shared corporation authority and game corporation tables; live law, sovereignty,
 //! custody and scheduler effects are supplied by the server adapters.
+//! Membership also enforces militia admission and publishes committed faction sessions.
 use infinity_service::call::{db_err, notify_error, Call, CallError, CallResult};
 use infinity_service::values::keyval;
 use infinity_service::corporation::{self as permissions, is_player_corp, membership};
@@ -79,6 +80,7 @@ pub async fn set_corp(db: &(impl Executor + ?Sized), sde: &Sde, outbox: &mut imp
     } else {
         (sde.npc_corporations.get(corp).and_then(|row| row.station_id), None)
     };
+    crate::facwar::membership::check_corporation_destination(db, char_id, corp).await?;
     if !registry::set_corp(db, char_id, corp, roles, now).await.map_err(db_err)? {
         return Ok(false);
     }
@@ -102,6 +104,7 @@ pub async fn set_corp(db: &(impl Executor + ?Sized), sde: &Sde, outbox: &mut imp
         audit::event(db, char_id, issuer, corp, audit::JOINED, now).await?;
     }
     let authority = permissions::load(db, char_id).await?.ok_or_else(|| CallError::Internal(anyhow::anyhow!("missing transitioned corporation member")))?;
+    let enlistment = crate::facwar::membership::resolve_in(db, char_id).await?;
     let pair = |k: &str, v: Value| Value::tuple([Value::str(k), v]);
     outbox.notify_pilot(
         char_id,
@@ -109,6 +112,7 @@ pub async fn set_corp(db: &(impl Executor + ?Sized), sde: &Sde, outbox: &mut imp
         vec![
             pair("corpid", Value::Int(corp)),
             pair("allianceid", alliance.map(Value::Int).unwrap_or(Value::None)),
+            pair("warfactionid", enlistment.faction_id.map(Value::Int).unwrap_or(Value::None)),
             pair("corprole", Value::Int(authority.roles[0])),
             pair("rolesAtAll", Value::Int(authority.roles[0])),
             pair("rolesAtBase", Value::Int(authority.roles[2])),
@@ -118,6 +122,7 @@ pub async fn set_corp(db: &(impl Executor + ?Sized), sde: &Sde, outbox: &mut imp
             pair("hqID", hq.map(Value::Int).unwrap_or(Value::None)),
         ],
     );
+    crate::facwar::membership::notify_state(outbox, char_id, enlistment);
     let change = Value::dict([("corporationID", Value::tuple([Value::Int(old), Value::Int(corp)]))]);
     for (audience, members) in [(old, &old_members), (corp, &new_members)] {
         for &member in members {

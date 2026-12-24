@@ -7,6 +7,9 @@
 //! generation and the record's membership; it is never persisted.
 //! Resident records pin their World's physical ship gate across replacements;
 //! standalone Systems have no World lock domain.
+//! Accepted action contexts combine both bodies' frozen origins per target;
+//! death snapshots retain the victim's own origin independently of its attacker.
+//! Reinforced customs offices retain their clamped shield until the deadline.
 pub(in crate::space) mod absorption;
 mod facts;
 mod fitting;
@@ -423,12 +426,17 @@ impl System {
         }
     }
 
+    fn projected_shield(&self, ship: i64, condition: &Condition, at: i64) -> f64 {
+        if self.customs_shield_frozen(ship) { return condition.now[0]; }
+        if self.skyhook_shield_frozen(ship) { return 0.0; }
+        let dt = at.saturating_sub(condition.shield_at).max(0) as f64 / FILETIME_SECOND as f64;
+        recharge(condition.now[0], condition.stats.max[0], condition.stats.shield_tau_ms, dt)
+    }
+
     pub(crate) fn ship_condition(&self, ship: i64) -> Option<(f64, f64, f64)> {
         let record = self.actor_combat.get(&ship)?;
         let condition = record.health.single()?;
-        let now = filetime_now();
-        let dt = now.saturating_sub(condition.shield_at).max(0) as f64 / FILETIME_SECOND as f64;
-        let shield = if self.skyhook_shield_frozen(ship) {0.0}else{recharge(condition.now[0], condition.stats.max[0], condition.stats.shield_tau_ms, dt)};
+        let shield = self.projected_shield(ship, condition, filetime_now());
         Some((shield, (condition.stats.max[1] - condition.now[1]).max(0.0),
             (condition.stats.max[2] - condition.now[2]).max(0.0)))
     }
@@ -439,9 +447,7 @@ impl System {
     pub(crate) fn combat_health_scalars(&self, ship: i64) -> Option<([f64; 3], [f64; 3])> {
         let record = self.actor_combat.get(&ship)?;
         let condition = record.health.single()?;
-        let at = filetime_now();
-        let dt = at.saturating_sub(condition.shield_at).max(0) as f64 / FILETIME_SECOND as f64;
-        let shield = if self.skyhook_shield_frozen(ship) {0.0}else{recharge(condition.now[0], condition.stats.max[0], condition.stats.shield_tau_ms, dt)};
+        let shield = self.projected_shield(ship, condition, filetime_now());
         Some((condition.stats.max, [shield, condition.stats.max[1] - condition.now[1],
             condition.stats.max[2] - condition.now[2]].map(|value| value.max(0.0))))
     }
@@ -453,11 +459,16 @@ impl System {
     pub(crate) fn combat_condition_snapshot(&mut self, ship: i64) -> Option<ActorConditionSnapshot> {
         let at = self.combat_fact_time();
         let owner = self.ball(ship).map_or(0, |ball| ball.owner_id);
+        let deadline = self.customs_deadline(ship);
         let record = self.actor_combat.get_mut(&ship)?;
+        let mut health = record.health.clone();
+        if let (Some(due), Some(condition)) = (deadline, health.single_mut()) {
+            condition.shield_at = due;
+        }
         Some(ActorConditionSnapshot {
             item_id: ship, generation: record.membership_generation, revision: record.revision,
-            saved_revision: record.saved_revision, sampled_at: at,
-            health: record.health.clone(),
+            saved_revision: record.saved_revision, sampled_at: deadline.unwrap_or(at),
+            health,
             contributions: record.contribution_vec(at),
             loaded: record.loaded.values().filter(|slot| slot.dirty)
                 .map(|slot| slot.write(ship)).collect(),
@@ -469,6 +480,8 @@ impl System {
     pub(crate) fn is_damage_immune(&self, target: i64) -> bool {
         self.sovereignty.hub == Some(target) || self.recloning_protected(target, infinity_core::time::filetime_now())
             || self.depot_reinforced(target) || self.skyhook_damage_immune(target) || self.mercenary_den_immune(target)
+            || self.customs_damage_immune(target)
+            || self.force_field_protected(target)
     }
 
     pub(crate) fn apply_damage(&mut self, target: i64, raw: [f64; 4], source: DamageSource, force_loss: bool)
@@ -497,8 +510,10 @@ impl System {
         let at = { self.observe_combat_utc()?; self.combat_observed_time() };
         let Some(plan) = self.plan_damage(target, raw, source, force_loss, at, absorption) else { return Ok(None) };
         let pending_damage = if !force_loss && plan.dealt > 0.0 {
+            let mut source = plan.source.facts.ok_or(crate::space::combat_facts::Refusal::Invalid)?;
+            source.context.origin = source.context.origin.combine(self.combat_fact_origin(target));
             let facts = self.combat_facts.as_mut().ok_or(crate::space::combat_facts::Refusal::Invalid)?;
-            let mut reservation = facts.reserve_damage(plan.source.facts.ok_or(crate::space::combat_facts::Refusal::Invalid)?, &plan.victim, at)?;
+            let mut reservation = facts.reserve_damage(source, &plan.victim, at)?;
             let result = facts.commit_damage(&mut reservation, &plan.victim, plan.layers, plan.lethal);
             facts.release(reservation);
             result?
@@ -510,7 +525,7 @@ impl System {
         -> Option<crate::space::combat_facts::reservation::ReservedTarget<DamageBatchEntry>> {
         let plan = self.plan_damage(target, raw, source, false, at, Absorption::Fitted)?;
         Some(crate::space::combat_facts::reservation::ReservedTarget::new(
-            plan.victim, plan.layers, DamageBatchEntry { plan: Some(plan), outcome: None }))
+            plan.victim, plan.layers, DamageBatchEntry { plan: Some(plan), outcome: None }).with_origin(self.combat_fact_origin(target)))
     }
 
     pub(crate) fn apply_area_damage(&mut self, source: crate::space::combat_facts::CombatSource,
@@ -569,8 +584,10 @@ impl System {
 
     fn commit_damage_plan(&mut self, plan: DamagePlan,
         pending_damage: Option<crate::space::combat_facts::PendingDamage>) -> Option<ActorDamageOutcome> {
-        let DamagePlan { target, victim, source, condition, member, stack, old, layers: _, armor, dealt, lethal, force_loss, at,
+        let DamagePlan { target, victim, mut source, condition, member, stack, old, layers: _, armor, dealt, lethal, force_loss, at,
             generation, revision, reinforce, position, identity, kind, owner_id, corp_id, is_drone, is_npc, exact_damage } = plan;
+        let victim_origin = self.combat_fact_origin(target);
+        if let Some(source) = source.facts.as_mut() { source.context.origin = source.context.origin.combine(victim_origin); }
         if self.actor_combat.get(&target).is_none_or(|record| record.revision != revision
             || record.membership_generation != generation || !matches!(record.phase, CombatPhase::Live)) { return None; }
         if reinforce { self.depot_enter_reinforcement(target, at); }
@@ -612,7 +629,9 @@ impl System {
                 entry.weapon_type_id = source.weapon_type_id;
                 entry.illegal |= source.illegal;
                 entry.entity = source.facts?.entity;
-                entry.context = source.facts?.context;
+                let mut context = source.facts?.context;
+                context.origin = context.origin.combine(entry.context.origin);
+                entry.context = context;
                 entry.exact_damage = exact_damage?;
             }
             record.revision = revision + 1;
@@ -624,7 +643,7 @@ impl System {
             let expected_online_session = identity.and_then(|character| self.registry.online_session(character))
                 .filter(|session| session.ship_id == Some(target) && session.system_id == Some(self.id) && session.station_id.is_none());
             let token = crate::space::targeting::next_generation();
-            let origin = source.facts.map(|facts| facts.context.origin).or(source.force_origin)?;
+            let origin = victim_origin;
             let victim_context = infinity_service::facts::FactContext {
                 corporation_id: victim.corporation_id, alliance_id: victim.alliance_id, faction_id: victim.faction_id,
                 ship_id: Some(victim.item_id), ship_type_id: Some(victim.type_id),

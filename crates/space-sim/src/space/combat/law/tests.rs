@@ -12,7 +12,7 @@ fn owner(corporation: i64) -> OwnerKind {
 
 #[cfg(feature = "tests-space")]
 fn inputs(corporation: i64) -> LawInputs {
-    LawInputs { owner: owner(corporation), wars: Vec::new() }
+    LawInputs { owner: owner(corporation), wars: Vec::new(), war_faction_id: None }
 }
 
 #[cfg(feature = "tests-space")]
@@ -119,6 +119,7 @@ fn scope_matches_owner_and_war_endpoints_only() {
     let mut warred = LawInputs {
         owner: OwnerKind::Npc { corporation: 500, component: None },
         wars: vec![WarInterval { war_id: 1, declared_by: 500, against: 501, starts_at: 0, finishes_at: None }],
+        war_faction_id: None,
     };
     assert!(affected(&warred, &scoped), "a war endpoint is in scope");
     warred.wars[0].declared_by = 502;

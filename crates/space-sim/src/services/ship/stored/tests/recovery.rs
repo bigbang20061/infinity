@@ -7,6 +7,35 @@ use super::*;
 
 #[tokio::test]
 #[ignore = "requires dedicated INFINITY_TEST_DATABASE_URL with real SDE; run serially"]
+async fn array_recovery_distinguishes_personal_storage_from_ship_bays_and_partial_swaps() {
+    use infinity_storage::dao::items::boarding::{self, Recovery, RecoveryPlan};
+    let b = BayFixture::new().await;
+    let db = &b.f.db;
+    let (character, user, system, old, host) = (b.f.owner, b.f.account, b.f.system, b.f.ship, b.host);
+    let target = creation::rookie_ship(db, b.kind, character, host, 0).await.unwrap();
+    let plan = |id| RecoveryPlan::Array {
+        character, user, system, old, old_type: b.kind, host, target: Some((id, b.kind)), store_old: true,
+    };
+    assert!(matches!(boarding::recovery(db, &plan(target)).await.unwrap(), Recovery::Aborted));
+    let ordinary = b.stored(character).await;
+    let foreign = creation::rookie_ship(db, b.kind, b.host_owner, host, 0).await.unwrap();
+    for wrong in [ordinary, foreign] {
+        assert!(matches!(boarding::recovery(db, &plan(wrong)).await.unwrap(), Recovery::Unknown));
+    }
+    let other = creation::positioned(db, b.kind, character, system, [0.0; 3]).await.unwrap();
+    infinity_storage::dao::characters::selection::set_ship(db, character, other).await.unwrap();
+    assert!(matches!(boarding::recovery(db, &plan(other)).await.unwrap(), Recovery::Unknown));
+    let committed = RecoveryPlan::Array {
+        character, user, system, old: target, old_type: b.kind, host, target: Some((other, b.kind)), store_old: true,
+    };
+    assert!(matches!(boarding::recovery(db, &committed).await.unwrap(),
+        Recovery::Committed { target, old: None } if target.item_id == other));
+    infinity_storage::dao::characters::selection::set_ship(db, character, old).await.unwrap();
+    b.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated INFINITY_TEST_DATABASE_URL with real SDE; run serially"]
 async fn launched_hull_survives_actor_replacement_without_duplicate_or_selection_change() {
     let mut b = BayFixture::new().await;
     let (old, host, owner, system) = (b.f.ship, b.host, b.f.owner, b.f.system);

@@ -52,7 +52,9 @@ pub(super) fn shared_bay<'a>(sde: &Sde, endpoint: Endpoint, len: usize, get: imp
 pub(in crate::services::inventory) async fn authorized_source(ex: &(impl Executor + ?Sized), sde: &Sde, item: &Item, source: Option<i64>, char_id: i64, station: Option<i64>, system: Option<i64>, shared: bool, caller: Option<&loot::LootCaller>, orgs: Option<loot::LootOrgs>, debris_root: Option<i64>) -> Result<Option<SourceProof>, CallError> {
     if source.is_some_and(|id| id != item.location_id) { return Ok(None); }
     // Authored site roots never become movable inventory, even after hacking.
-    if super::super::site_containers::group(item.group_id) { return Ok(None); }
+    if super::super::site_containers::group(item.group_id) || super::super::access::structure_root(sde, item) {
+        return Ok(None);
+    }
     if debris_root.is_none() && shared && station.is_none() && system.is_some() { return Ok(Some(SourceProof::Shared)); }
     if debris_root.is_none() {
         if let Some((corp, location, flag)) = corporate_custody(ex, Some(sde), item.item_id).await? {
@@ -160,6 +162,7 @@ pub(in crate::services::inventory) async fn authorized_destination(ex: &(impl Ex
                 return Ok(Some((*id, corp, flag.filter(|f| (sag..sag + CORP_HANGAR_DIVISIONS).contains(f)).unwrap_or(sag), true)));
             }
             let Some(item) = load_items(ex, sde, ItemQuery::Id(*id)).await.map_err(db_err)?.into_iter().next() else { return Ok(None) };
+            if sde.structures.get(item.type_id).is_some() { return Ok(None); }
             let office_corporate = corporate_custody(ex, Some(sde), *id).await?.is_some();
             let space_corporate = !office_corporate && station.is_none() && item.singleton && item.quantity == 1
                 && super::super::secure::secure_type(sde, item.type_id)
@@ -350,6 +353,8 @@ pub(in crate::services) async fn authorize_moves(
     for item in items {
         let endpoint = Endpoint { location: item.location_id, flag: item.flag_id };
         let source_bay = checked_bay(sde, &checked, endpoint);
+        // A cached custody proof for another type cannot authorize a structure.
+        if super::super::access::structure_root(sde, item) { return Ok(None); }
         let key = (item.location_id, item.flag_id, item.owner_id);
         if !proofs.contains_key(&key) {
             let source_root = checked.loss_root(item.location_id)?;

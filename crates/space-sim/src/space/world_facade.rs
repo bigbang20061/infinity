@@ -51,6 +51,16 @@ impl World {
     pub fn online_pilots(&self) -> Vec<i64> { self.pilots.online_pilots() }
     pub fn notify_pilot(&self, char_id: i64, name: &str, args: Vec<Value>) {
         crate::services::crimewatch::police::changed(self, char_id, name, &args);
+        if name == "__session" {
+            let faction = args.iter().rev().find_map(|pair| match pair.items()? {
+                [key, value] if key.as_text()?.as_ref() == "warfactionid" =>
+                    Some(value.as_int().filter(|id| *id > 0)),
+                _ => None,
+            });
+            if let Some(faction) = faction {
+                crate::services::presence::publish_character_faction(self, char_id, faction);
+            }
+        }
         self.pilots.notify_pilot(char_id, name, args);
     }
     pub(crate) fn law_fence(&self) -> Arc<tokio::sync::RwLock<()>> { self.law.clone() }

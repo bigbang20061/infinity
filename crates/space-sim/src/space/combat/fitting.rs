@@ -2,6 +2,8 @@
 //! Dogma values use Fit's evaluator; durable writes and transaction dispatch are external.
 //! A committed capacity mode change republishes the pilot's brain after the patch.
 //! Capacitor and heat remain in memory; condition uses the existing checkpoint path.
+//! Remote repair facts combine the source and receiver's birth provenance.
+//! Immune customs targets refuse repairs before any recharge or assistance facts.
 //! Patches carry per-node changes for ship, module, charge and drone keys, and a
 //! cold charge insertion receives a fresh incarnation for final-consumption
 //! matching. `publish_drone_fitting` admits only override-only deltas confined
@@ -72,6 +74,7 @@ fn effect_seed_attrs(sde: &Sde, type_id: i32, seeds: &mut BTreeSet<i32>) {
 /// conservative set only needs to cover every plausible target.
 fn character_seed_attrs(sde: &Sde, inputs: &CharacterInputs, seeds: &mut BTreeSet<i32>) {
     for type_id in inputs.trained.iter().map(|skill| skill.type_id)
+        .chain(inputs.adaption.sources.iter().map(|source| source.skill_type))
         .chain(inputs.brain.iter().map(|brain| brain.item.type_id))
         .chain(inputs.installations.iter()
             .filter_map(|installation| sde.expert_systems.get(installation.type_id))
@@ -531,7 +534,9 @@ impl System {
 
     fn repair_condition_inner(&mut self, target: i64, layer: usize, amount: f64, source: RepairSource) -> Result<RepairOutcome, crate::space::combat_facts::Refusal> {
         if layer >= 3 || !amount.is_finite() || amount <= 0.0 { return Ok(RepairOutcome::NotApplied); }
-        if self.mercenary_den_immune(target) {return Ok(RepairOutcome::NotApplied);}
+        if self.mercenary_den_immune(target) || self.customs_damage_immune(target) {
+            return Ok(RepairOutcome::NotApplied);
+        }
         let at = if matches!(source, RepairSource::Remote(_)) { self.observe_combat_utc()?; self.combat_observed_time() } else { self.combat_fact_time() };
         let Some(record) = self.actor_combat.get(&target) else { return Ok(RepairOutcome::NotApplied) };
         if !matches!(record.phase, CombatPhase::Live) { return Ok(RepairOutcome::NotApplied); }
@@ -547,8 +552,9 @@ impl System {
             RepairSource::Remote(ref source) => crate::services::crimewatch::assistance::prepare_in_actor(self, source, target, at)?,
             RepairSource::Local => None,
         };
-        if let RepairSource::Remote(source) = source {
+        if let RepairSource::Remote(mut source) = source {
             let Some(victim) = self.combat_entity(target) else { return Ok(RepairOutcome::NotApplied) };
+            source.context.origin = source.context.origin.combine(self.combat_fact_origin(target));
             let facts = self.combat_facts.as_mut().ok_or(crate::space::combat_facts::Refusal::Invalid)?;
             let hp_layer = [crate::lua::events::combat::HpLayer::Shield, crate::lua::events::combat::HpLayer::Armor,
                 crate::lua::events::combat::HpLayer::Hull][layer];

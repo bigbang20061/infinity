@@ -4,6 +4,7 @@
 //! component-driven roots activate on the existing phase deadline. SDE defines
 //! placement, security, count and environmental restrictions; runtime state
 //! remains in the existing actor and `game.space_item_state`.
+//! The resident ESS field excludes every mobile deployable before its transaction.
 use infinity_core::consts::{CATEGORY_SHIP, FILETIME_SECOND, FLAG_CARGO, FLAG_MOBILE_DEPOT_HOLD};
 use {infinity_storage::dao::{characters::ship, items::{inventory, loading::ItemQuery, parent_locks::{LockRequest, LockStrength}, space_items::{self, SpaceItem}}}, crate::{db::outbox::{dispatch_world, Outbox}, services::{inventory::stacks::split_stack}, space}}; use infinity_service::call::{db_err, notify_error, CallError}; use infinity_service::identity::Identity; use infinity_service::items::load_items;
 use infinity_core::time::filetime_now;
@@ -72,6 +73,9 @@ pub(crate) async fn drop_one(db: &crate::db::Db, world: &Arc<space::World>, sde:
     }};
     let ship_guard = world.lock_ship(ship_id).await;
     let mut holds = crate::services::combat::loaded::LoadedHolds::lock(world, engaged, refused()).await?;
+    if world.with(system_id, move |system| system.ball(ship_id).is_some() && !system.ess_restricted(ship_id)).await != Some(true) {
+        return Err(refused());
+    }
     holds.may_execute();
     let rows = holds.settlement();
     let world = world.clone();

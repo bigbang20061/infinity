@@ -2,7 +2,7 @@
 //! The client does not consume this journal; Lua observes committed source events.
 //! Character selection publishes directly to live observers when the installed
 //! subscription projection has no enabled durable consumer for that event kind.
-//! Domain-specific progress consumers and retention are not provided here.
+//! Registered domain consumers persist their changes with the receipt acknowledgement.
 //! Enabled durable subscriptions are reconciled once at startup into an
 //! immutable projection; receipt creation and polling use only that snapshot,
 //! so a database `enabled` change applies at the next restart. A receipt whose
@@ -11,6 +11,7 @@
 
 pub(crate) mod codec;
 pub mod migration;
+pub mod ship_adaption;
 
 use std::{collections::HashSet, future::Future};
 use crate::{db::{outbox::{Outbox, SourceKey}}, lua::events::GameEvent}; use infinity_storage::transaction::TxFuture; use infinity_service::call::CallError;
@@ -260,12 +261,15 @@ pub(crate) fn receipt_matches(stored: &EventEnvelope, key: &SourceKey, event: &G
     if stored.source_namespace != "business" || stored.source_key != key.as_str()
         || stored.schema_version != codec::SCHEMA_VERSION || stored.kind != event.kind()
         || stored.ordinal != 0 || stored.event != *event { return Ok(false); }
+    if let Some(expected) = crate::lua::events::facwar::source_key(event) {
+        if key.as_str() != expected { return Ok(false); }
+    }
     let subject = match event {
         GameEvent::ItemsMoved { char_id, .. } | GameEvent::WreckSalvaged { char_id, .. } => Some(*char_id),
-        event => crate::lua::events::combat::subject(event).or_else(|| crate::lua::events::operations::subject(event)),
+        event => crate::lua::events::combat::subject(event).or_else(|| crate::lua::events::operations::subject(event)).or_else(|| crate::lua::events::facwar::subject(event)),
     };
     if stored.subject_character_id != subject { return Ok(false); }
-    if let Some((occurred_at, context)) = event.resource_metadata().or_else(|| crate::lua::events::combat::metadata(event)).or_else(|| crate::lua::events::movement::metadata(event)) {
+    if let Some((occurred_at, context)) = event.resource_metadata().or_else(|| crate::lua::events::combat::metadata(event)).or_else(|| crate::lua::events::movement::metadata(event)).or_else(|| crate::lua::events::achievements::metadata(event)).or_else(|| crate::lua::events::facwar::metadata(event)) {
         if stored.occurred_at != occurred_at { return Ok(false); }
         let actual: serde_json::Value = serde_json::from_str(&stored.context)
             .map_err(|error| CallError::Internal(error.into()))?;
@@ -536,4 +540,4 @@ pub fn drain(db: crate::db::Db, world: std::sync::Arc<crate::space::World>, _: i
     })
 }
 
-#[cfg(all(test, any(feature = "tests-combat", feature = "tests-content", feature = "tests-economy", feature = "tests-gateway", feature = "tests-lua", feature = "tests-skills", feature = "tests-storage", feature = "tests-social")))] pub(crate) mod tests;
+#[cfg(all(test, any(feature = "tests-combat", feature = "tests-content", feature = "tests-economy", feature = "tests-gateway", feature = "tests-lua", feature = "tests-ships", feature = "tests-skills", feature = "tests-storage", feature = "tests-social")))] pub(crate) mod tests;

@@ -51,8 +51,9 @@ async fn launch_limits_and_return_are_inventory_backed() {
     assert!(bandwidth > 0.0);
     f.set(f.ship, ATTR_DRONE_BANDWIDTH, 4.0 * bandwidth).await;
     f.set(f.ship, ATTR_DRONE_CAPACITY, 1_000_000.0).await;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut ordinary) = tokio::sync::mpsc::unbounded_channel();
     f.world.register_pilot(f.owner, tx);
+    let mut rx = f.observe_scene().await;
     let args = [Value::list([Value::tuple([Value::Int(source), Value::Int(5)])]), Value::None, Value::Bool(false)];
     let Value::Dict(refused) = f.call("ship", "LaunchDrones", &args).await.ok().unwrap() else { panic!("launch mapping") };
     let error = Value::list([Value::tuple([Value::str(infinity_core::messages::MSG_CUSTOM_NOTIFY), Value::dict([("notify", Value::unicode(infinity_core::messages::drones::BANDWIDTH_EXCEEDED))])])]);
@@ -102,11 +103,15 @@ async fn launch_limits_and_return_are_inventory_backed() {
     // Loss delivers the deletion projection; the client's own control-lost
     // event follows it, so the server must not send a second direct one.
     let mut lost = HashSet::new();
-    while let Ok((event, args)) = rx.try_recv() {
+    while let Ok(delivery) = rx.try_recv() {
+        let crate::space::SceneDelivery::Notify { event, args } = delivery else { continue };
         assert_ne!(event, "OnDroneControlLost");
         if event == "OnDroneStateChange" && args.get(1) == Some(&Value::None) && args.get(2) == Some(&Value::None) {
             if let Some(id) = args.first().and_then(Value::as_int) { lost.insert(id); }
         }
+    }
+    while let Ok((event, _)) = ordinary.try_recv() {
+        assert!(!matches!(event.as_str(), "OnDroneControlLost" | "OnDroneStateChange" | "OnDroneActivityChange"));
     }
     assert_eq!(lost, ids.iter().copied().collect());
     assert_eq!(f.call("entity", "CmdReturnBay", &commands).await.ok().unwrap(), Value::Dict(vec![]));
@@ -160,6 +165,7 @@ async fn combat_drone_and_npc_death_share_real_effect_path() {
     let wreck_type = f.sde.wrecks.get(npc_type, npc_data.group_id.unwrap(), npc_data.race_id.unwrap_or(0)).unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     f.world.register_pilot(f.owner, tx);
+    let mut scene = f.observe_scene().await;
     let args = [Value::list([Value::tuple([Value::Int(drone), Value::Int(1)])]), Value::None, Value::Bool(false)];
     let Value::Dict(launched) = f.call("ship", "LaunchDrones", &args).await.ok().unwrap() else { panic!("launch mapping") };
     assert_eq!(launched[0].1, Value::list([Value::Int(drone)]));
@@ -179,11 +185,15 @@ async fn combat_drone_and_npc_death_share_real_effect_path() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while f.world.ball(f.system, npc).await.is_some() { assert!(f.world.after(f.system, 100).await); }
     }).await.expect("drone NPC kill");
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while f.db.query_opt("SELECT item_id FROM game.items WHERE owner_id=$1 AND location_id=$2 AND type_id=$3", &[&f.owner, &f.system, &wreck_type]).await.unwrap().is_none() {
-            assert!(f.world.after(f.system, 100).await);
-        }
-    }).await.expect("NPC wreck");
+    let owner = f.owner;
+    let wrecks = f.world.with(f.system, move |s| s.balls()
+        .filter(|ball| ball.type_id == wreck_type && ball.owner_id == owner
+            && ball.slim.iter().any(|(key, value)| *key == "launcherID" && *value == Value::Int(npc)))
+        .map(|ball| ball.id).collect::<Vec<_>>()).await.unwrap();
+    assert_eq!(wrecks.len(), 1, "one actor-owned wreck of the drone's NPC kill");
+    assert_ne!(wrecks[0], npc);
+    assert_eq!(f.db.query_one("SELECT count(*) FROM game.items WHERE item_id=ANY($1) OR location_id=ANY($1)",
+        &[&wrecks]).await.unwrap().get::<_, i64>("count"), 0);
     f.world.flush_positions().await.unwrap();
     let pools = crate::dao::npc_bounties::for_character(&f.db, f.owner).await.unwrap();
     let batch = pools.first().expect("drone kill bounty batch").batch;
@@ -241,11 +251,16 @@ async fn combat_drone_and_npc_death_share_real_effect_path() {
     let mut death_state = false;
     let mut physical_source = false;
     while let Ok((event, args)) = rx.try_recv() {
+        assert!(!matches!(event.as_str(), "OnDroneControlLost" | "OnDroneStateChange" | "OnDroneActivityChange"));
         if event == "OnDamageMessage" {
             if let Some(Value::Dict(fields)) = args.first() {
                 physical_source |= fields.iter().any(|(key, value)| *key == Value::str("source") && *value == Value::Int(attacker));
             }
         }
+    }
+    while let Ok(delivery) = scene.try_recv() {
+        let crate::space::SceneDelivery::Notify { event, args } = delivery else { continue };
+        assert_ne!(event, "OnDroneControlLost");
         if event == "OnDroneStateChange" && args.first().and_then(Value::as_int) == Some(drone)
             && args.get(1) == Some(&Value::None) && args.get(2) == Some(&Value::None) { death_state = true; }
     }

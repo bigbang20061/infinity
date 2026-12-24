@@ -38,6 +38,7 @@ pub(super) fn select_targets(s: &System, sde: &infinity_sde::Sde, source: i64, p
     let center = s.sample_position(primary)?;
     if !range.is_finite() || range < 0.0 { return Some(Vec::new()); }
     let mut candidates: Vec<_> = s.balls().filter(|b| b.id != source && b.id != primary && b.cloak == 0)
+        .filter(|b| !s.force_field_protected(b.id))
         .filter(|b| sde.types.get(b.type_id).and_then(|t| t.category_id)
             .is_some_and(|c| c == CATEGORY_SHIP || c == CATEGORY_DRONE || c == CATEGORY_ENTITY))
         .filter_map(|b| {
@@ -113,8 +114,9 @@ pub(super) async fn start(cx: &Ctx, cycle: &mut Cycle) -> Result<CycleOutcome, C
             if !generation_valid(master, &check) { return None; }
             let ship = s.sampled_ball(source)?;
             if ship.mode == MODE_WARP { return None; }
-            if s.sampled_ball(primary).is_none() { return None; }
-            let current: Vec<_> = frozen.into_iter().filter(|(id, _, membership, _)| s.combat_membership_generation(*id) == *membership).collect();
+            if s.sampled_ball(primary).is_none() || s.force_field_blocks(source, primary) { return None; }
+            let current: Vec<_> = frozen.into_iter().filter(|(id, _, membership, _)| s.combat_membership_generation(*id) == *membership
+                && !s.force_field_protected(*id)).collect();
             let targets: Vec<_> = current.iter().copied().filter(|(id, _, _, _)| *id != primary).map(|(id, pilot, _, _)| (id, pilot)).collect();
             let victims = current.into_iter().map(|(id, pilot, membership, illegal)| (id, pilot, membership, illegal, None)).collect();
             Some((targets, victims))

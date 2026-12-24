@@ -74,7 +74,7 @@ async fn spawn(c: &mut Client, command: &str, args: &[String]) -> Result<String,
         let direction = super::super::rand_dir();
         let pos = [0, 1, 2].map(|i| center[i] + direction[i] * distance);
         let data = c.sde.types.get(id).expect("resolved NPC type");
-        let npc = super::super::combat::npc::spawn(&c.db, &c.world, system, data, corp, pos, tick, Some(crate::space::HOSTILE_TO_ALL)).await?;
+        let npc = super::super::combat::npc::spawn_gm(&c.db, &c.world, system, data, corp, pos, tick).await?;
         infinity_core::poison::lock_or_exit(spawned().lock()).insert(npc);
     }
     Ok(messages::gm::gm_npc_spawned(count))
@@ -131,20 +131,23 @@ async fn debris(c: &mut Client, command: &str, args: &[String]) -> Result<String
             fleet: crate::services::fleets::loot_fleet(owner),
             abandoned: false,
         };
-        let id = c.db.transaction(
+        let (id, faction) = c.db.transaction(
             move |tx, _: &mut crate::db::outbox::Outbox<()>| {
                 Box::pin(async move {
                     let id = infinity_storage::dao::items::creation::positioned(tx, type_id, owner, system, pos).await.map_err(infinity_service::call::db_err)?;
                     infinity_storage::dao::items::loot_rights::insert(tx, id, &rights).await.map_err(infinity_service::call::db_err)?;
-                    Ok::<i64, CallError>(id)
+                    let faction = infinity_social::facwar::membership::resolve_in(tx, owner).await?.faction_id;
+                    infinity_storage::dao::items::facwar::capture(tx, id, faction).await.map_err(infinity_service::call::db_err)?;
+                    Ok::<_, CallError>((id, faction))
                 })
             },
-            |id, _| async move { Ok::<i64, CallError>(id) },
+            |result, _| async move { Ok::<_, CallError>(result) },
         ).await?;
         let radius = c.sde.types.get(type_id).and_then(|t| t.radius)
             .unwrap_or(f64::from(super::super::combat::groups_health::wreck::DEBRIS_DEFAULT_RADIUS)) as f32;
         let mut ball = super::super::combat::groups_health::wreck::debris_ball(id, type_id, owner, corp, pos, radius, None, true, now_ms());
         ball.slim.push(("lootRights", crate::services::crimewatch::loot::rights_value(&rights)));
+        ball.set_war_faction_id(faction);
         c.world.add_ship(system, ball).await.map_err(CallError::Internal)?;
         c.world.with(system, move |s| s.register_persistent_position(id, pos)).await;
         id

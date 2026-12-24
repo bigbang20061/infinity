@@ -70,19 +70,54 @@ pub async fn offer_arc(ex: &(impl Executor + ?Sized), a: &ArcOffer) -> Result<u6
              ON CONFLICT (character_id, agent_id) DO NOTHING", &[&o.character_id, &o.agent_id, &o.mission_id, &o.dungeon_id, &o.faction_id, &o.state, &o.system_id, &o.pos[0], &o.pos[1], &o.pos[2], &o.reward_isk, &o.reward_lp, &o.offered_at, &a.kind, &a.arc_id, &a.dest_agent, &a.cargo_type, &a.cargo_qty]).await
 }
 pub async fn accept_offered(ex: &(impl Executor + ?Sized), character_id: i64, agent_id: i64, mission_id: i32, offered: i32, accepted: i32, stamp: i64) -> Result<u64, crate::Error> {
-    ex.execute("UPDATE game.agent_missions SET state = $5, accepted_at = $6 WHERE character_id = $1 AND agent_id = $2 AND mission_id = $3 AND state = $4",
-        &[&character_id, &agent_id, &mission_id, &offered, &accepted, &stamp]).await
+    ex.execute("UPDATE game.agent_missions am SET state = $5, accepted_at = $6, fact_origin = CASE WHEN EXISTS (
+        SELECT 1 FROM game.characters ch JOIN game.accounts a ON a.user_id=ch.user_id
+        WHERE ch.character_id=$1 AND (a.role & $7) <> 0) THEN 'qa' ELSE 'natural' END
+        WHERE character_id = $1 AND agent_id = $2 AND mission_id = $3 AND state = $4",
+        &[&character_id, &agent_id, &mission_id, &offered, &accepted, &stamp, &infinity_core::consts::ROLE_QA]).await
 }
 pub async fn remove(ex: &(impl Executor + ?Sized), character_id: i64, agent_id: i64) -> Result<u64, crate::Error> {
     ex.execute("DELETE FROM game.agent_missions WHERE character_id = $1 AND agent_id = $2", &[&character_id, &agent_id]).await
 }
-pub async fn remove_observed(ex: &(impl Executor + ?Sized), character_id: i64, agent_id: i64, mission_id: i32, state: i32) -> Result<u64, crate::Error> {
-    ex.execute("DELETE FROM game.agent_missions WHERE character_id = $1 AND agent_id = $2 AND mission_id = $3 AND state = $4", &[&character_id, &agent_id, &mission_id, &state]).await
+pub async fn remove_observed(ex: &(impl Executor + ?Sized), character_id: i64, agent_id: i64, mission_id: i32, state: i32, accepted_at: Option<i64>) -> Result<u64, crate::Error> {
+    ex.execute("DELETE FROM game.agent_missions WHERE character_id = $1 AND agent_id = $2 AND mission_id = $3 AND state = $4 AND accepted_at IS NOT DISTINCT FROM $5", &[&character_id, &agent_id, &mission_id, &state, &accepted_at]).await
 }
 
 /// Freeze an authored timed reward only after the caller inserted a new offer.
 pub async fn freeze_bonus(ex: &(impl Executor + ?Sized), character: i64, agent: i64, bonus_isk: i64, bonus_minutes: i64) -> Result<(), crate::Error> {
     ex.execute("UPDATE game.agent_missions SET bonus_isk=$3, bonus_minutes=$4 WHERE character_id=$1 AND agent_id=$2",
         &[&character, &agent, &bonus_isk, &bonus_minutes]).await?;
+    Ok(())
+}
+
+/// The actual accepted instance and delivery hull, frozen by its settlement.
+pub struct CompletionSource {
+    pub accepted_at: Option<i64>, pub origin: Option<String>, pub role: i64,
+    pub ship_id: Option<i64>, pub ship_type_id: Option<i32>,
+    pub corporation_id: i64, pub system_id: Option<i64>, pub station_id: Option<i64>,
+}
+pub async fn completion_source(ex: &(impl Executor + ?Sized), character: i64, agent: i64, mission: i32, accepted_at: Option<i64>) -> Result<Option<CompletionSource>, crate::Error> {
+    Ok(ex.query_opt("SELECT am.accepted_at, am.fact_origin, a.role, ch.corporation_id, ch.solar_system_id AS system_id,
+        ch.station_id, i.item_id AS ship_id, i.type_id AS ship_type_id
+        FROM game.agent_missions am JOIN game.characters ch ON ch.character_id=am.character_id
+        JOIN game.accounts a ON a.user_id=ch.user_id LEFT JOIN game.items i ON i.item_id=ch.ship_id AND i.owner_id=ch.character_id
+        WHERE am.character_id=$1 AND am.agent_id=$2 AND am.mission_id=$3 AND am.accepted_at IS NOT DISTINCT FROM $4
+        FOR UPDATE OF am, ch", &[&character, &agent, &mission, &accepted_at]).await?.map(|row| CompletionSource {
+            accepted_at: row.get("accepted_at"), origin: row.get("fact_origin"), role: row.get("role"),
+            ship_id: row.get("ship_id"), ship_type_id: row.get("ship_type_id"), corporation_id: row.get("corporation_id"),
+            system_id: row.get("system_id"), station_id: row.get("station_id"),
+        }))
+}
+
+/// A GM objective intervention taints that exact acceptance even after normal hand-in.
+pub async fn mark_gm_completion(ex: &(impl Executor + ?Sized), character: i64, agent: i64, mission: i32, accepted_at: Option<i64>, accepted_state: i32) -> Result<u64, crate::Error> {
+    ex.execute("UPDATE game.agent_missions SET fact_origin='gm' WHERE character_id=$1 AND agent_id=$2 AND mission_id=$3
+        AND accepted_at IS NOT DISTINCT FROM $4 AND state=$5", &[&character, &agent, &mission, &accepted_at, &accepted_state]).await
+}
+
+/// Preserve a session-only administrative acceptance without clearing DB provenance.
+pub async fn taint_acceptance(ex: &(impl Executor + ?Sized), character: i64, agent: i64, mission: i32, accepted_at: i64, origin: &str) -> Result<(), crate::Error> {
+    ex.execute("UPDATE game.agent_missions SET fact_origin=$5 WHERE character_id=$1 AND agent_id=$2 AND mission_id=$3
+        AND accepted_at=$4 AND fact_origin='natural'", &[&character, &agent, &mission, &accepted_at, &origin]).await?;
     Ok(())
 }

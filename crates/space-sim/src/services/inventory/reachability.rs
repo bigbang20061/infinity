@@ -505,6 +505,7 @@ impl Inspector<'_> {
                 return active && office.corporation_id == corp && office.station_id == station;
             }
             let Some(row) = rows.get(&id) else { return false };
+            if sde.structures.get(row.type_id).is_some() { return false; }
             if let Some(state) = states.get(&id) {
                 if crate::services::ship::space_items::container_kind(&state.kind) {
                     let Physical::Live(_, _, cans, _) = &self.physical else { return false };

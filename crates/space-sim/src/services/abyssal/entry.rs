@@ -2,6 +2,7 @@
 //! Client game modes supply hull lists and key counts; the retained authored
 //! package supplies timers and plans. IDs use the existing item sequence, and
 //! all leases, objects, keys and solo entry commit in the shared transfer.
+//! Ordinary key deployment freezes natural birth provenance in that same run row.
 use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use infinity_service::{call::{CallError,db_err},identity::Identity};
 use infinity_storage::{Executor,dao::{abyssal::{runs,members,rooms,objects,leases,types::{Run,Member,Room,Object,ObjectKind,Origin,RunState,MemberState}},items::{loading::{self,Item,ItemQuery},npc_loot,quantities::{self,QuantityChange}}}};
@@ -81,7 +82,7 @@ pub(crate) async fn prepare(db:&Db,world:&Arc<World>,identity:&Identity,item:i64
     let run=Run {run_id,generation,revision:0,owner_id:identity.char_id,mode_id:mode,tier,weather,content_version:content.definitions.version.clone(),content_digest,
         sampled_plan:serde_json::to_value(&plan).map_err(|e|CallError::Internal(e.into()))?,origin,created_at:at,
         entrance_expires_at:at+filetime_ticks_from_seconds(content.definitions.admission.trace_lifetime_seconds),duration:filetime_ticks_from_seconds(content.definitions.admission.run_duration_seconds),
-        started_at:None,deadline:None,entrance_open:true,state:RunState::Open,finished_at:None};
+        started_at:None,deadline:None,entrance_open:true,state:RunState::Open,finished_at:None,fact_origin:Some(infinity_service::facts::FactOrigin::Natural.as_str().to_owned())};
     let members=member_ships.into_iter().map(|(character_id,ship_id)|Member{run_id,character_id,ship_id,generation,revision:0,room:None,state:MemberState::Eligible,entered_at:None,finished_at:None}).collect();
     let rooms=plan.rooms.iter().zip(pool).map(|(plan,system_id)|Room{run_id,room:plan.ordinal,system_id,generation,revision:0,activated:false}).collect();
     let mut objects=vec![Object{object_id:entrance_id,run_id,room:0,generation,revision:0,kind:ObjectKind::Entrance,accepted_death_at:None,loot_claimed_at:None}];

@@ -78,3 +78,6 @@ fn handler<'a,'tx>(tx:&'a Transaction<'tx>,outbox:&'a mut Outbox,sde:&'a Sde,env
         Ok(())
     })
 }
+
+#[cfg(all(test, feature = "tests-content"))]
+mod tests;

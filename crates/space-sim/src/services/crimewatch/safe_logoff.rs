@@ -21,3 +21,9 @@ pub(crate) fn conditions(character: i64) -> Vec<&'static str> {
     }
     conditions
 }
+
+/// Latest authoritative combat deadline; disconnect timers re-read only memory.
+pub(crate) fn combat_until(character: i64) -> i64 {
+    state().pilots.get(&character).map_or(0, |pilot|
+        pilot.pvp_until.max(pilot.npc_until).max(pilot.weapons_until))
+}

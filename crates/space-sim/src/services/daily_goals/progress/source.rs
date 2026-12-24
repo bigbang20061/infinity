@@ -1,7 +1,8 @@
 //! Pure projection of committed native progress facts into daily-goal inputs.
 //! The client contribution methods are described by `dailygoals/client/utils.py`;
 //! inputs are journal envelopes and immutable SDE map records. Legacy events,
-//! gas, hacking and completion events are not natural daily sources.
+//! gas, hacking and completion events are not natural daily sources. Natural FW
+//! completions use the original owner for faction filters, not the participant.
 use crate::{db::outbox::SourceKey, lua::events::{GameEvent, combat::{CombatEntity, HpLayer}}, progress::{codec::SCHEMA_VERSION, EventEnvelope}};
 use infinity_social::daily_goals::{model::Owner, policy::FactInput, progress::{Fact, Increment, Slice}};
 use infinity_service::{call::CallError, facts::{FactContext, FactOrigin, LoyaltyReason}};
@@ -11,6 +12,7 @@ pub(super) const KINDS: &[&str] = &[
     "NpcDestroyed", "DamageApplied", "RemoteRepairApplied", "OreMined",
     "SignatureResolved", "ManufacturingInstalled", "WreckSalvaged",
     "LoyaltyPointsEarned", "Jumped",
+    "FactionWarfareComplexCaptured", "FactionWarfareComplexDefended",
 ];
 
 fn method(kind: &str, layer: Option<HpLayer>) -> Option<&'static str> {
@@ -25,6 +27,8 @@ fn method(kind: &str, layer: Option<HpLayer>) -> Option<&'static str> {
         ("WreckSalvaged", _) => Some("SalvageWreck"),
         ("LoyaltyPointsEarned", _) => Some("EarnLoyaltyPoints"),
         ("Jumped", _) => Some("SpaceJump"),
+        ("FactionWarfareComplexCaptured", _) => Some("CaptureFWComplex"),
+        ("FactionWarfareComplexDefended", _) => Some("DefendFWComplex"),
         _ => None,
     }
 }
@@ -64,7 +68,12 @@ pub(super) fn map(e: &EventEnvelope, sde: &Sde) -> Result<Option<Fact>, CallErro
     if e.schema_version != SCHEMA_VERSION || e.kind != e.event.kind() || !KINDS.contains(&e.kind.as_str()) || e.occurred_at <= 0 || e.ordinal < 0 {
         return Err(error("invalid daily event envelope"));
     }
-    let metadata = e.event.resource_metadata().or_else(|| crate::lua::events::combat::metadata(&e.event));
+    let metadata = e.event.resource_metadata().or_else(|| crate::lua::events::combat::metadata(&e.event))
+        .or_else(|| match &e.event {
+            GameEvent::FactionWarfareComplexCaptured { occurred_at, context, .. }
+            | GameEvent::FactionWarfareComplexDefended { occurred_at, context, .. } => Some((*occurred_at, context)),
+            _ => None,
+        });
     let context = if let Some((at, context)) = metadata {
         let stored: FactContext = serde_json::from_str(&e.context).map_err(|err| CallError::Internal(err.into()))?;
         if stored != *context || e.origin != context.origin.as_str() || e.occurred_at != at {
@@ -120,9 +129,20 @@ pub(super) fn map(e: &EventEnvelope, sde: &Sde) -> Result<Option<Fact>, CallErro
             source_key(e, &SourceKey::new("WreckSalvaged", *wreck_id))?;
             (*char_id, units(*occurred_at, 1))
         }
+        GameEvent::FactionWarfareComplexCaptured { char_id, site_id, archetype, system_id, previous_owner, occurred_at, .. }
+        | GameEvent::FactionWarfareComplexDefended { char_id, site_id, archetype, system_id, owner: previous_owner, occurred_at, .. } => {
+            source_key(e, &SourceKey::canonical(e.event.kind(), format!("{site_id}:{char_id}"), 0))?;
+            if e.ordinal != 0 || context.and_then(|ctx| ctx.system_id) != Some(*system_id) {
+                return Err(error("daily warfare source mismatch"));
+            }
+            input.system = Some(id(*system_id)?);
+            input.faction = Some(id(*previous_owner)?);
+            input.archetype = Some(id(*archetype)?);
+            (*char_id, units(*occurred_at, 1))
+        }
         GameEvent::LoyaltyPointsEarned { char_id, issuer_id, amount, reason, occurred_at, .. } => {
             invocation(e)?;
-            if *reason != LoyaltyReason::MissionReward || *issuer_id == infinity_core::consts::CORP_HERALDRY { return Err(error("invalid daily loyalty source")); }
+            if !matches!(reason, LoyaltyReason::MissionReward | LoyaltyReason::FactionWarfare) || *issuer_id == infinity_core::consts::CORP_HERALDRY { return Err(error("invalid daily loyalty source")); }
             input.corporation = Some(id(*issuer_id)?);
             (*char_id, units(*occurred_at, id(*amount)?))
         }

@@ -1,4 +1,4 @@
-//! Real-host mining transaction and reconciliation event boundaries.
+//! Real-host mining transaction rollback and committed depletion event boundaries.
 //! Uses the normal mining lifecycle and the game asteroid, item and ledger tables;
 //! it does not replace the server's extraction or observer paths.
 
@@ -120,16 +120,14 @@ pub(super) async fn run(ctx: &super::super::Context) {
         assert_eq!(r.db.query_one("SELECT quantity FROM game.asteroids WHERE asteroid_id=$1", &[&rock.0]).await.unwrap().get::<_, i64>("quantity"), before);
         assert_eq!(crate::dao::mining_ledger::list(&r.db, id, i64::MIN, i64::MAX).await.unwrap(), ledger_rows_before);
 
-        // Deplete a real rock through the normal cycle; only post-commit deletion fails.
-        let trigger = format!("mining_reconcile_{id}");
-        r.db.execute(&format!("CREATE FUNCTION game.{trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'mining acceptance reconcile'; END $$"), &[]).await.unwrap();
-        r.db.execute(&format!("CREATE TRIGGER {trigger} BEFORE DELETE ON game.asteroids FOR EACH ROW WHEN (OLD.asteroid_id = {}) EXECUTE FUNCTION game.{trigger}()", rock.0), &[]).await.unwrap();
+        // Deplete a real rock through the normal cycle; stock, cargo and ledger commit together.
         r.db.execute("UPDATE game.asteroids SET quantity=1 WHERE asteroid_id=$1", &[&rock.0]).await.unwrap();
         lua.load("pilots.activate(mining_accept_id,mining_accept_module,mining_accept_rock,2)").exec_async().await.unwrap();
         super::idle(&r.world, system, module, duration * 2 + 15_000).await;
-        assert!(r.world.after(system, duration + 1000).await);
         assert!(!crate::services::combat::active_modules().contains(&module));
-        assert_eq!(r.db.query_one("SELECT quantity FROM game.asteroids WHERE asteroid_id=$1", &[&rock.0]).await.unwrap().get::<_, i64>("quantity"), 0);
+        assert!(r.db.query_opt("SELECT asteroid_id FROM game.asteroids WHERE asteroid_id=$1", &[&rock.0]).await.unwrap().is_none());
+        assert!(r.world.ball(system, rock.0).await.is_none());
+        assert_eq!(r.world.with(system, move |s| s.rock_field(rock.0)).await.unwrap(), None);
         let ledger = crate::dao::mining_ledger::list(&r.db, id, i64::MIN, i64::MAX).await.unwrap();
         assert_eq!(ledger.len(), ledger_before + 1);
         let row = ledger.last().unwrap();
@@ -145,7 +143,7 @@ pub(super) async fn run(ctx: &super::super::Context) {
     // Cleanup is attempted in full even if a previous cleanup operation fails.
     let mut cleanup_errors = Vec::new();
     if let Some(id) = suffix {
-        for (name, table) in [(format!("mining_rollback_{id}"), "character_mining_ledger"), (format!("mining_reconcile_{id}"), "asteroids")] {
+        for (name, table) in [(format!("mining_rollback_{id}"), "character_mining_ledger")] {
             if let Err(e) = ctx.resources.db.execute(&format!("DROP TRIGGER IF EXISTS {name} ON game.{table}"), &[]).await { cleanup_errors.push(e.to_string()); }
             if let Err(e) = ctx.resources.db.execute(&format!("DROP FUNCTION IF EXISTS game.{name}()"), &[]).await { cleanup_errors.push(e.to_string()); }
         }

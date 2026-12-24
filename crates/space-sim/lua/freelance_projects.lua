@@ -1,6 +1,6 @@
 -- Freelance requests share the existing one-shot typed content capability.
 register.content {
-    key = "freelance_projects", schema_version = 1, content_version = "1.0.0",
+    key = "freelance_projects", schema_version = 1, content_version = "1.1.0",
     datasets = {}, state_schema = "freelance_projects_v1",
     operations = { "Create", "Match" }, progress_rules = {},
 }

@@ -22,6 +22,18 @@ impl System {
         self.nativefact_clock
     }
     pub(crate) fn combat_observed_time(&self) -> i64 { self.nativefact_clock }
+    /// Birth provenance belongs to the body, not the pilot that later hits it.
+    /// Entity-category balls awaiting a brain and old restores without a marker
+    /// are unknown; ordinary persistent player bodies are natural.
+    pub(crate) fn combat_fact_origin(&self, item: i64) -> FactOrigin {
+        if let Some(brain) = self.brains.get(&item) {
+            return brain.fact_origin.unwrap_or(FactOrigin::Unknown);
+        }
+        match self.ball(item).and_then(|ball| self.sde()?.types.get(ball.type_id)) {
+            Some(kind) if kind.category_id.is_some_and(|category| category != infinity_core::consts::CATEGORY_ENTITY) => FactOrigin::Natural,
+            _ => FactOrigin::Unknown,
+        }
+    }
 
     /// Reserve one natural asteroid cloud pulse before extraction can remove
     /// the rock. The asteroid, not the miner, remains its immutable source.
@@ -87,7 +99,7 @@ impl System {
         Some(CombatEntity { item_id: ball.id, type_id: ball.type_id, incarnation: incarnation(self.combat_facts.as_ref()?.runtime_epoch(), generation),
             character_id: ball.char_id.filter(|id| *id > 0),
             corporation_id: (ball.corp_id > 0).then_some(ball.corp_id),
-            alliance_id: (ball.alliance_id > 0).then_some(ball.alliance_id), faction_id: None })
+            alliance_id: (ball.alliance_id > 0).then_some(ball.alliance_id), faction_id: self.current_law_inputs(item).and_then(|inputs| inputs.war_faction_id) })
     }
 
     pub(crate) fn prepare_combat_source(&mut self, source_id: i64, module_id: Option<i64>,
@@ -97,6 +109,7 @@ impl System {
         if !guard(self) || module_id.is_some_and(|id| id <= 0) || effect_id.is_some_and(|id| id <= 0)
             || weapon_type_id.is_some_and(|id| id <= 0) { return Err(Refusal::Invalid); }
         if self.combat_phase(source_id) != Some(super::CombatPhase::Live) { return Err(Refusal::Invalid); }
+        let origin = origin.combine(self.combat_fact_origin(source_id));
         self.observe_combat_utc()?;
         self.ensure_combat_facts();
         let entity = self.combat_entity(source_id).ok_or(Refusal::Invalid)?;
@@ -124,7 +137,7 @@ impl System {
             let Some(multiplier) = raw.and_then(FrozenMultiplier::new) else { return Err(Refusal::Invalid); };
             Some(multiplier)
         } else { None };
-        let context = FactContext { corporation_id: corporation, alliance_id: alliance, faction_id: None,
+        let context = FactContext { corporation_id: corporation, alliance_id: alliance, faction_id: self.current_law_inputs(ship_id).and_then(|inputs| inputs.war_faction_id),
             ship_id: character.map(|_| ship_id), ship_type_id: character.map(|_| ship_type),
             system_id: (self.id > 0).then_some(self.id), station_id: None, origin };
         let controller_incarnation = if character.is_some() {

@@ -5,12 +5,34 @@ use super::{fixture::Fixture,scenarios,skyhook_fixture};
 use infinity_core::{consts::{FLAG_CARGO,FLAG_FLEET_HANGAR,ACCOUNT_CASH},time::filetime_now,isk::IskAmount};
 use infinity_storage::dao::{skyhooks,items::{self,loading::ItemQuery},access_groups,wallets};
 use crate::{services::{skyhooks as service,sovereignty::deploy::{self,DeployRequest}},db::outbox::{Outbox,dispatch_world}};
-pub(super) async fn run(f:&Fixture) {
-    let (r,item)=skyhook_fixture::deploy(f,2).await;
-    let (_,capacity_item)=skyhook_fixture::deploy_capacity(f,2).await;
+
+/// Same type as the silo stock, but owned by two different pilots.
+#[derive(serde::Serialize,serde::Deserialize)]
+pub(super) struct PrivateCargo {
+    type_id:i32,
+    stacks:[(i64,i64,i64);2],
+}
+impl PrivateCargo {
+    pub(super) async fn seed(r:&service::model::Resources,f:&Fixture,root:i64,type_id:i32)->Self {
+        let mut stacks=[(0,f.ids.characters[0],37),(0,f.ids.characters[2],53)];
+        for ((id,owner,qty), type_id) in stacks.iter_mut().zip([type_id, 2867]) {
+            *id=items::transfers::insert(&r.db,type_id,*owner,root,infinity_core::consts::FLAG_HANGAR,*qty).await.unwrap();
+        }
+        Self{type_id,stacks}
+    }
+    pub(super) async fn check(&self,r:&service::model::Resources,locations:[i64;2]) {
+        for (((id,owner,qty),location), ty) in self.stacks.into_iter().zip(locations).zip([self.type_id, 2867]) {
+            let row=items::loading::load_items(&r.db,ItemQuery::Id(id)).await.unwrap().pop().unwrap();
+            assert_eq!((row.owner_id,row.type_id,row.quantity,row.location_id,row.flag_id),
+                (owner,ty,qty,location,infinity_core::consts::FLAG_HANGAR));
+        }
+    }
+}
+
+pub(super) async fn claim_and_acquire(f:&Fixture,r:&service::model::Resources,item:i64)
+    ->tokio::sync::mpsc::UnboundedReceiver<(String,Vec<marshal::Value>)> {
     let definitions=service::production::current().unwrap();
     let initial=skyhooks::read(&r.db,item).await.unwrap().unwrap();
-    let planet=definitions.resources.planets.iter().find(|planet|planet.planet==initial.planet_id).unwrap();
     let policy=crate::lua::content_policy(crate::lua::content::skyhooks::NAMESPACE).unwrap();
     let rules=policy.skyhooks().unwrap();
     let mut notices=skyhook_fixture::online(f,0);
@@ -47,6 +69,16 @@ pub(super) async fn run(f:&Fixture) {
         assert_eq!(row.owner_id,f.ids.corps[0]);
     }
     while let Ok(_) = notices.try_recv() {}
+    notices
+}
+
+pub(super) async fn run(f:&Fixture) {
+    let (r,item,private)=skyhook_fixture::deploy(f,2).await;
+    let (_,capacity_item)=skyhook_fixture::deploy_capacity(f,2).await;
+    let definitions=service::production::current().unwrap();
+    let initial=skyhooks::read(&r.db,item).await.unwrap().unwrap();
+    let planet=definitions.resources.planets.iter().find(|planet|planet.planet==initial.planet_id).unwrap();
+    let mut notices=claim_and_acquire(f,&r,item).await;
     let active=skyhook_fixture::activate(&r,item).await;
     let mut first_activation=Vec::new();
     while let Ok((event,args))=notices.try_recv() {if event=="OnSkyhookFirstActivation" {first_activation.push(args);}}
@@ -54,6 +86,14 @@ pub(super) async fn run(f:&Fixture) {
     let capacity_active=skyhook_fixture::activate(&r,capacity_item).await;
     let capacity_first:Vec<_>=std::iter::from_fn(||notices.try_recv().ok()).filter_map(|(event,args)|(event=="OnSkyhookFirstActivation").then_some(args)).collect();
     assert_eq!(capacity_first,vec![vec![marshal::Value::Int(capacity_item),marshal::Value::Int(capacity_active.planet_id)]],"local non-owner must receive the real first-activation refresh");
+    #[cfg(feature="tests-services")]
+    {
+        let ship=f.ids.ships[2];
+        let original=r.world.with(active.system_id,move |s|s.sample_position(ship)).await.flatten().unwrap();
+        super::skyhook_runtime::berth(f,&r,item,2,false).await;
+        service::route_tests::personal_exchange(&r,f.identity(2),item).await;
+        f.install_pilot(2,0,original).await;
+    }
     let capacity_planet=definitions.resources.planets.iter().find(|planet|planet.planet==capacity_active.planet_id).unwrap();
     assert!(capacity_planet.power>0 || capacity_planet.workforce>0);
     assert_eq!(capacity_active.corporation_id,f.ids.corps[2],"non-allied active orbital must contribute its actual potential");
@@ -93,6 +133,7 @@ pub(super) async fn run(f:&Fixture) {
     assert!(service::storage::extract(r.clone(),f.identity(2),item,FLAG_CARGO,1).await.is_err());
     assert_eq!(skyhooks::stocks(&r.db,item).await.unwrap(),before);
     let type_id=i32::try_from(reagent.type_id).unwrap();
+    private.check(&r,[item;2]).await;
     let sde=r.sde.clone();let ids=f.ids;
     let (capacity,used)=r.db.transaction(|tx,_:&mut ()| {let sde=sde.clone();Box::pin(async move {
         let (capacity,used,_hull)=crate::services::inventory::hold_storage::capacity(tx,&sde,ids.characters[0],ids.ships[0],FLAG_CARGO).await.unwrap().unwrap();
@@ -126,6 +167,7 @@ pub(super) async fn run(f:&Fixture) {
     assert_eq!(after.iter().map(|s|s.surplus).sum::<i64>(),before.iter().map(|s|s.surplus).sum::<i64>());
     let cargo=items::loading::load_items(&r.db,ItemQuery::LocationOwnerFlags(f.ids.ships[0],f.ids.characters[0],&[FLAG_CARGO])).await.unwrap();
     assert_eq!(cargo.iter().filter(|item|i64::from(item.type_id)==reagent.type_id).map(|item|item.quantity).sum::<i64>(),qty);
+    private.check(&r,[item;2]).await;
     super::skyhook_runtime::run(f,&r,item).await;
     // A real resource publication settles all old segments before emitting any
     // current-version projection; the later child resolves this durable head.
@@ -133,15 +175,11 @@ pub(super) async fn run(f:&Fixture) {
     // Corporate transfer does not change the Hub claim or mint a fresh acquire fee.
     let harvest_before_transfer=service::queries::local_harvest(&r.db,active.system_id,&definitions).await.unwrap();
     skyhook_fixture::transfer_to_restart_owner(f,&r,item).await;
+    private.check(&r,[item;2]).await;
     assert_eq!(service::queries::local_harvest(&r.db,active.system_id,&definitions).await.unwrap(),harvest_before_transfer);
     assert_eq!(skyhooks::read(&r.db,item).await.unwrap().unwrap().corporation_id,f.ids.corps[1]);
     assert_eq!(infinity_storage::dao::sovereignty::systems::read(&r.db,f.ids.systems[0]).await.unwrap().unwrap().claim_corporation_id,Some(f.ids.corps[0]));
-    // Destroy is a separate free RPC, not the second half of acquisition.
-    let destroyed=capacity_item;
-    let before_destroy=wallets::corporations::balance(&r.db,f.ids.corps[0],ACCOUNT_CASH).await.unwrap();
-    assert_eq!(service::ownership::destroy(r.clone(),f.identity(0),vec![destroyed]).await.unwrap(),vec![destroyed]);
-    assert!(skyhooks::read(&r.db,destroyed).await.unwrap().is_none());
-    assert_eq!(wallets::corporations::balance(&r.db,f.ids.corps[0],ACCOUNT_CASH).await.unwrap(),before_destroy);
+    destroy_and_return(f,&r,capacity_item,type_id).await;
     // Actual alliance departure reaches the prepared Hub ownership boundary;
     // skyhook independent corporation and stock remain present in the same commit.
     let now=filetime_now();
@@ -160,4 +198,34 @@ pub(super) async fn run(f:&Fixture) {
     assert_eq!(skyhooks::read(&r.db,item).await.unwrap().unwrap().corporation_id,f.ids.corps[1]);
     assert!(service::ownership::destroy(r.clone(),f.identity(0),vec![item]).await.is_err());
     r.world.flush_positions().await.unwrap();
+}
+
+pub(super) async fn destroy_and_return(f:&Fixture,r:&service::model::Resources,destroyed:i64,type_id:i32) {
+    // Destroy is a separate free RPC, not the second half of acquisition.
+    let before_destroy=wallets::corporations::balance(&r.db,f.ids.corps[0],ACCOUNT_CASH).await.unwrap();
+    let cargo=PrivateCargo::seed(r,f,destroyed,type_id).await;
+    let second=r.sde.map.stations().find(|s|s.station_id!=f.ids.station).unwrap().station_id;
+    crate::dao::set_customs_home(&r.db,f.ids.characters[0],f.ids.station).await;
+    // The second owner has no home: roll back even the first move and its notice.
+    let mut changes=skyhook_fixture::online(f,0);
+    let mut other_changes=skyhook_fixture::online(f,2);
+    assert!(service::ownership::destroy(r.clone(),f.identity(0),vec![destroyed]).await.is_err());
+    cargo.check(r,[destroyed;2]).await;
+    assert!(skyhooks::read(&r.db,destroyed).await.unwrap().is_some());
+    assert!(items::persistent_debris::by_source(&r.db,destroyed).await.unwrap().is_none());
+    let moved=|(event,args):&(String,Vec<marshal::Value>)| event=="OnItemChange" &&
+        matches!(args.get(1),Some(marshal::Value::Dict(entries)) if entries.iter().any(|(k,v)|
+            matches!((k,v),(marshal::Value::Int(key),marshal::Value::Int(old))
+                if *key==infinity_core::consts::IX_LOCATION_ID && *old==destroyed)));
+    for rx in [&mut changes,&mut other_changes] {
+        assert_eq!(std::iter::from_fn(||rx.try_recv().ok()).filter(moved).count(),0);
+    }
+    crate::dao::set_customs_home(&r.db,f.ids.characters[2],second).await;
+    assert_eq!(service::ownership::destroy(r.clone(),f.identity(0),vec![destroyed]).await.unwrap(),vec![destroyed]);
+    assert!(skyhooks::read(&r.db,destroyed).await.unwrap().is_none());
+    cargo.check(r,[f.ids.station,second]).await;
+    for rx in [&mut changes,&mut other_changes] {
+        assert_eq!(std::iter::from_fn(||rx.try_recv().ok()).filter(moved).count(),1);
+    }
+    assert_eq!(wallets::corporations::balance(&r.db,f.ids.corps[0],ACCOUNT_CASH).await.unwrap(),before_destroy);
 }

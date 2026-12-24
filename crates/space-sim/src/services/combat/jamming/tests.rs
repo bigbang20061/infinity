@@ -83,6 +83,22 @@ fn jam_clears_locks_and_overlaps_expire_independently() {
 }
 
 #[test]
+fn field_entry_cancels_pending_and_completed_locks_but_preserves_unrelated_targets() {
+    crate::tests::init_config();
+    let ship = (1_i64 << 60) + NEXT_LOCK.fetch_add(10, Ordering::Relaxed) as i64;
+    let (pilot, other, victim) = (ship + 1, ship + 2, ship + 3);
+    let system = System::new(ship, Arc::default(), 1000);
+    {
+        let mut st = state();
+        st.targets.insert(other, HashSet::from([ship, victim]));
+        st.locking.insert((pilot, ship), PendingLock { attempt: 1, ui_owner: None, committed: true });
+    }
+    super::super::targeting_charges::field_entry(&system, ship);
+    let mut st = state();
+    assert_eq!(st.targets.remove(&other), Some(HashSet::from([victim])));
+    assert!(!st.locking.contains_key(&(pilot, ship)));
+}
+#[test]
 fn jamming_drone_or_controller_invalidates_its_lock_without_losing_control() {
     crate::tests::init_config();
     for jam_controller in [false, true] {

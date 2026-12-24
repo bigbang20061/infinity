@@ -17,4 +17,16 @@ return {
         if not positive then return false end
         return result
     end,
+    UnlockNode = function(input)
+        if not input.allowed then return false end
+        return { node = input.node, level = input.level }
+    end,
+    AssignMission = function(input)
+        if not input.allowed then return false end
+        return { node = input.node, level = input.level }
+    end,
+    FinishMission = function(input)
+        if not input.allowed then return false end
+        return { node = input.node, level = input.level }
+    end,
 }

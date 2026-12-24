@@ -1,0 +1,33 @@
+{
+  "version": "1",
+  "source_build": 3653293,
+  "provenance": "Original server layouts and reward policy for runtime SDE 3653293; no imported dungeon rooms or foreign-build identifiers.",
+  "respawn_seconds": 300,
+  "untouched_expiry_seconds": 7200,
+  "scout_npc_respawn_seconds": 180,
+  "vulnerability_vp": 75000,
+  "layout": {"gate_type":17831,"gate_range_attribute":154,"capture_range_attribute":1337,"landing_distance_m":15000,"inner_offset_m":32000000,"celestial_clearance_m":31457280},
+  "defense": {"minimum_numerator":1,"minimum_denominator":10,"contested_numerator":3,"contested_denominator":4},
+  "factions": [
+    {"faction_id":500003,"capture_type":29311,"ihub_type":29286,"npc_group_ids":[1169,1175,1179,1183,4431]},
+    {"faction_id":500001,"capture_type":29421,"ihub_type":29302,"npc_group_ids":[1167,1176,1180,1184,4432]},
+    {"faction_id":500004,"capture_type":29422,"ihub_type":29303,"npc_group_ids":[1168,1177,1181,1185,4433]},
+    {"faction_id":500002,"capture_type":29423,"ihub_type":29304,"npc_group_ids":[1166,1178,1182,1186,4434]}
+  ],
+  "distribution": [
+    {"adjacency":"FL","tiers":["scout","small","medium","large","open"],"lp_numerator":3,"lp_denominator":2,"vp_numerator":3,"vp_denominator":2},
+    {"adjacency":"SL","tiers":["scout","small","medium"],"lp_numerator":1,"lp_denominator":1,"vp_numerator":1,"vp_denominator":1},
+    {"adjacency":"BL","tiers":["scout"],"lp_numerator":1,"lp_denominator":100,"vp_numerator":1,"vp_denominator":2}
+  ],
+  "catalogue": [
+    {"tier":"scout","variant":"navy","archetype":33,"allowed_ships_list":511,"denied_fitted_list":984,"duration_seconds":600,"base_lp":10000,"base_vp":250,"npc_indices":[1],"ids":[[9599,9600],[9596,9598],[9601,9602],[9603,9604]]},
+    {"tier":"scout","variant":"advanced","archetype":33,"allowed_ships_list":854,"denied_fitted_list":984,"duration_seconds":600,"base_lp":15000,"base_vp":250,"npc_indices":[1],"ids":[[13349],[13348],[13350],[13351]]},
+    {"tier":"small","variant":"navy","archetype":34,"allowed_ships_list":512,"denied_fitted_list":984,"duration_seconds":600,"base_lp":17500,"base_vp":400,"npc_indices":[2],"ids":[[9609,9611],[9605,9607],[9625,9627],[9629,9631]]},
+    {"tier":"small","variant":"advanced","archetype":34,"allowed_ships_list":515,"denied_fitted_list":984,"duration_seconds":600,"base_lp":25000,"base_vp":400,"npc_indices":[2,1],"ids":[[9610,9612],[9606,9608],[9626,9628],[9630,9632]]},
+    {"tier":"medium","variant":"navy","archetype":35,"allowed_ships_list":513,"denied_fitted_list":984,"duration_seconds":900,"base_lp":25000,"base_vp":600,"npc_indices":[3],"ids":[[9637,9639],[9633,9635],[9641,9643],[9645,9647]]},
+    {"tier":"medium","variant":"advanced","archetype":35,"allowed_ships_list":516,"denied_fitted_list":984,"duration_seconds":900,"base_lp":35000,"base_vp":600,"npc_indices":[3,2],"ids":[[9638,9640],[9634,9636],[9642,9644],[9646,9648]]},
+    {"tier":"large","variant":"navy","archetype":36,"allowed_ships_list":514,"denied_fitted_list":984,"duration_seconds":900,"base_lp":30000,"base_vp":800,"npc_indices":[4],"ids":[[9652,9654],[9649,9651],[9659,9661],[9662,9664]]},
+    {"tier":"large","variant":"advanced","archetype":36,"allowed_ships_list":517,"denied_fitted_list":984,"duration_seconds":900,"base_lp":42000,"base_vp":800,"npc_indices":[4,3],"ids":[[9653],[9650],[9660],[9663]]},
+    {"tier":"open","variant":"open","archetype":36,"duration_seconds":900,"base_lp":40000,"base_vp":1000,"npc_indices":[5,4],"ids":[[9666],[9665],[9667],[9668]]}
+  ]
+}

@@ -2,12 +2,14 @@
 //! Runtime state belongs to the existing site lifetime; actor spawn-group callbacks
 //! survive NPC sleep and never restart an already-started wave. Immutable definitions
 //! resolve by the site's durable content version, not the currently active package.
-//! Successful contributor IDs and the completion fence live on the durable site.
+//! Successful hack occurrence/hull snapshots and the completion fence live on the
+//! durable site. Terminal membership uses sampled room occupants in the same hull;
+//! archived participant IDs alone never reconstruct a contributor's missing history.
 //! Only committed NPC deaths satisfy encounters; removing a group is not a kill.
 use super::*;
 use crate::lua::content::exploration_dungeons as model;
 mod objects;
-mod waves;
+pub(in crate::services::exploration) mod waves;
 pub(super) mod gates;
 pub(crate) mod cold;
 pub(crate) mod instances;
@@ -46,6 +48,10 @@ fn invalid(detail: impl std::fmt::Display) -> CallError {
 
 pub(super) fn bind_new(site: &mut Site) -> Result<(), CallError> {
     let Some(id) = site.dungeon_id else { return Ok(()) };
+    if super::facwar::owns(site) {
+        site.content_version = Some(crate::lua::content_policy(crate::lua::content::fw_complexes::NAMESPACE)?.version().to_owned());
+        return Ok(());
+    }
     let pin = crate::lua::content_policy(model::NAMESPACE)?;
     if !pin.exploration_dungeons().is_some_and(|definitions| definitions.sites.contains_key(&id)) {
         return Err(invalid(format!("definition {id} is not published")));
@@ -75,6 +81,7 @@ fn bounds(site: &Site, definition: &model::Site) -> Vec<[V3; 2]> {
 
 pub(super) async fn install_regions(world: &World, site: &Site) -> Result<(), CallError> {
     if site.dungeon_id.is_none() || !instances::active(site) { return Ok(()); }
+    if super::facwar::owns(site) { return Ok(()); }
     let definition = definition(site)?;
     let (system, id, bounds) = (site.system, site.id, bounds(site, &definition));
     world.with(system, move |actor| actor.install_dungeon_regions(id, bounds)).await
@@ -84,6 +91,7 @@ pub(super) async fn install_regions(world: &World, site: &Site) -> Result<(), Ca
 
 pub(super) async fn arrive(db: &Db, world: &Arc<World>, site_id: i64, room: Option<i64>) -> Result<(), CallError> {
     let Some(snapshot) = state().sites.get(&site_id).cloned() else { return Ok(()) };
+    if super::facwar::owns(&snapshot) { return super::facwar::arrive(db, world, snapshot.system, site_id, room.is_some()).await; }
     let definition = definition(&snapshot)?;
     let room = room.unwrap_or(definition.entry);
     if !instances::active(&snapshot) || !instances::enter(db, world, site_id, room).await? { return Ok(()); }
@@ -127,17 +135,47 @@ pub(crate) fn npc_killed(npc: i64) {
     }
 }
 
+/// Capture the final hack's eligibility admission, not database commit presence.
+pub(super) async fn hack_snapshot(world: &World, site: Site, character: i64, mut context: FactContext)
+    -> Result<(FactContext, Vec<(i64, i64)>, bool, i64), CallError> {
+    let definition = site.dungeon_id.map(|_| definition(&site)).transpose()?;
+    let observed = world.with(site.system, move |actor| {
+        let present = definition.as_ref().map(|definition| instances::occupants(actor, &site, definition)
+            .into_iter().filter_map(|character| actor.pilot_ball(character).map(|ball| (character, ball.id))).collect::<Vec<_>>()).unwrap_or_default();
+        let hull = actor.pilot_ball(character).filter(|ball| Some(ball.id) == context.ship_id)
+            .map(|ball| (ball.type_id, ball.corp_id, ball.alliance_id));
+        (present, hull, filetime_now())
+    }).await;
+    let (present, hull, at) = observed.ok_or_else(|| invalid("hack admission actor unavailable"))?;
+    if let Some((type_id, corporation, alliance)) = hull {
+        context.ship_type_id = Some(type_id);
+        context.corporation_id = (corporation > 0).then_some(corporation);
+        context.alliance_id = (alliance > 0).then_some(alliance);
+    }
+    if world.online_session(character).is_some_and(|session| session.role & infinity_core::consts::ROLE_QA != 0) {
+        context.origin = context.origin.combine(FactOrigin::Qa);
+    }
+    Ok((context, present, hull.is_some(), at))
+}
+
 pub(super) async fn complete_in<E>(tx: &(impl Executor + ?Sized), outbox: &mut Outbox<E>, site: &Site,
-    kind: infinity_service::facts::SiteKind, at: i64) -> Result<(), CallError> {
+    kind: infinity_service::facts::SiteKind, at: i64, present: &[(i64, i64)], admission_at: Option<i64>) -> Result<(), CallError> {
     let Some(dungeon_type) = site.dungeon_id else { return Ok(()) };
     let rule=if kind==infinity_service::facts::SiteKind::Combat {
         infinity_storage::dao::exploration::CompletionRule::Combat
     } else {objects::completion_rule(site)?};
-    if let Some(participants) = infinity_storage::dao::exploration::complete_site(
+    if let Some(completed) = infinity_storage::dao::exploration::complete_site(
         tx, site.id, at, &rule).await.map_err(db_err)? {
+        let mut contributors: Vec<crate::lua::events::achievements::SiteContribution> =
+            serde_json::from_str(&completed.successful_hacks).map_err(|error| CallError::Internal(error.into()))?;
+        for contribution in &mut contributors {
+            contribution.present_at_terminal = admission_at.is_some_and(|admitted| contribution.occurred_at <= admitted)
+                && contribution.context.ship_id.is_some_and(|ship| present.contains(&(contribution.character_id, ship)));
+            contribution.terminal_admission_at = admission_at;
+        }
         outbox.event_from(crate::db::outbox::SourceKey::canonical("ExplorationSiteCompleted", site.id, 0),
             crate::lua::events::GameEvent::ExplorationSiteCompleted {
-                site_id: site.id, dungeon_type, archetype: site.archetype, kind, participants,
+                site_id: site.id, dungeon_type, archetype: site.archetype, kind, participants: completed.participants, contributors,
                 system_id: site.system, occurred_at: at,
             });
     }
@@ -148,6 +186,7 @@ pub(super) async fn consider_completion(db: &Db, world: &Arc<World>, site_id: i6
     let snapshot = {
         let mut state = state();
         let Some(site) = state.sites.get_mut(&site_id) else { return Ok(()) };
+        if super::facwar::owns(site) { return Ok(()); }
         let complete = match definition.completion {
             model::Completion::Encounters => !definition.waves.is_empty() && definition.waves.iter().all(|wave| site.run.cleared.contains(&wave.key)),
             model::Completion::Containers=>objects::completion_rule(site)?
@@ -182,7 +221,7 @@ pub(super) async fn consider_completion(db: &Db, world: &Arc<World>, site_id: i6
                 let site = snapshot.clone();
                 Box::pin(async move {
                     if infinity_storage::dao::exploration::lock_site(tx, site.id).await.map_err(db_err)?.is_some() {
-                        complete_in(tx, outbox, &site, infinity_service::facts::SiteKind::Combat, at).await?;
+                        complete_in(tx, outbox, &site, infinity_service::facts::SiteKind::Combat, at, &[], None).await?;
                     }
                     Ok::<(), CallError>(())
                 })

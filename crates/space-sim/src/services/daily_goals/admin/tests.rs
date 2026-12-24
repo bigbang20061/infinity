@@ -34,8 +34,8 @@ async fn real_qa_authority_replay_and_cascade() {
     let version = format!("qa-test-{nonce}");
     let root = std::env::temp_dir().join(format!("daily-qa-{nonce}"));
     std::fs::create_dir_all(root.join("content/daily_goals/data")).unwrap();
-    let registration = include_str!("../../../../lua/daily_goals.lua").replace("content_version = \"2\"", &format!("content_version = \"{version}\""));
-    let data = include_str!("../../../../lua/content/daily_goals/data/daily_goals.json").replacen("\"version\": \"2\"", &format!("\"version\": \"{version}\""), 1);
+    let registration = include_str!("../../../../lua/daily_goals.lua").replace("content_version = \"3\"", &format!("content_version = \"{version}\""));
+    let data = include_str!("../../../../lua/content/daily_goals/data/daily_goals.json").replacen("\"version\": \"3\"", &format!("\"version\": \"{version}\""), 1);
     std::fs::write(root.join("daily_goals.lua"), registration).unwrap();
     std::fs::write(root.join("content/daily_goals/policy.lua"), include_bytes!("../../../../lua/content/daily_goals/policy.lua")).unwrap();
     std::fs::write(root.join("content/daily_goals/data/daily_goals.json"), data).unwrap();

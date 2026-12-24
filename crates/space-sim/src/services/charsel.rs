@@ -147,10 +147,12 @@ async fn select_character(c: &mut Client, char_id: i64) -> Result<(), CallError>
     let roles = r.roles;
     let authority = &r.authority;
     let mut alliance = r.alliance_id;
+    let enlistment = infinity_social::facwar::membership::resolve_in(&c.db, char_id).await?;
     c.change_session(vec![
         ("charid", int(char_id)),
         ("corpid", int(corp)),
         ("allianceid", opt(alliance)),
+        ("warfactionid", opt(enlistment.faction_id)),
         ("corprole", int(roles)),
         ("rolesAtAll", int(roles)),
         ("rolesAtBase", int(authority.roles[2])),
@@ -176,10 +178,12 @@ async fn select_character(c: &mut Client, char_id: i64) -> Result<(), CallError>
     alliance = fresh.alliance_id;
     let current = &fresh.authority;
     let hq = current.headquarters.or_else(|| c.sde.npc_corporations.get(corp).and_then(|row| row.station_id));
+    let faction = infinity_social::facwar::membership::resolve_in(&c.db, char_id).await?.faction_id;
     let values = [
         ("corpid", Some(corp)), ("allianceid", alliance), ("corprole", Some(current.roles[0])),
         ("rolesAtAll", Some(current.roles[0])), ("rolesAtHQ", Some(current.roles[1])),
         ("rolesAtBase", Some(current.roles[2])), ("rolesAtOther", Some(current.roles[3])), ("hqID", hq),
+        ("warfactionid", faction),
     ];
     let updates: Vec<_> = values.into_iter().filter(|(name, value)| c.session.int(name) != *value)
         .map(|(name, value)| (name, opt(value))).collect();
@@ -198,7 +202,7 @@ async fn select_character(c: &mut Client, char_id: i64) -> Result<(), CallError>
     }
     super::online_status::presence_changed(&c.db, &c.world, char_id, true).await;
     let role = c.session.int("role").unwrap_or(0);
-    c.chat.set_profile(char_id, &r.name, r.gender_id as i64, corp, alliance, None, role);
+    c.chat.set_profile(char_id, &r.name, r.gender_id as i64, corp, alliance, faction, role);
     if let Err(error) = crate::progress::character_selected(&c.db, &c.world, c.login.user_id, char_id).await {
         tracing::warn!(target: "infinity_server::services::charsel", ?error, char_id, "character selection event dispatch failed");
     }

@@ -13,6 +13,7 @@ pub(super) async fn arrive(db: &Db, world: &Arc<World>, user: i64, system: i64, 
 pub(super) fn callback(db: &Db, world: &Arc<World>, user: i64, character: i64, site_id: i64,
     destination: Option<i64>) -> Result<ArrivalCallback, CallError> {
     let site = state().sites.get(&site_id).cloned().ok_or_else(|| CallError::Internal(anyhow::anyhow!("arrival site disappeared")))?;
+    if super::facwar::owns(&site) { return Ok(super::facwar::arrival_callback(db, world, &site, destination.is_some())); }
     let definition = dungeons::definition(&site)?;
     let room = destination.unwrap_or(definition.entry);
     let point = definition.room(room).ok_or_else(|| CallError::Internal(anyhow::anyhow!("arrival room disappeared")))?.arrival;

@@ -8,7 +8,9 @@
 //! `OnItemChange` stack quantities are projected to the client display limit;
 //! consumed and stored quantities stay exact.
 //! Extractors and injector conversions preserve consumed instance bindings.
-use infinity_service::call::{db_err, CallError};
+//! Injector precheck and settlement keep the unallocated balance within the
+//! Windows client's animation boundary; stored SP and read/allocation APIs stay i64.
+use infinity_service::call::{db_err, user_error, CallError};
 use infinity_core::{consts::{dogma::ATTR_NON_DIMINISHING_SKILL_INJECTOR_USES, FLAG_CARGO, FLAG_HANGAR, IX_LOCATION_ID, IX_STACK_SIZE, LOCATION_JUNKYARD}, messages};
 use infinity_storage::{dao::items::{loading::{Item, ItemQuery}, quantities::{self, QuantityChange}, transfers}, Executor}; use infinity_service::items::load_items; use infinity_service::call::notify_error;
 use infinity_sde::Sde;
@@ -40,6 +42,10 @@ const SMALL_INJECTOR: i32 = 45635;
 const CONTAINED_POINTS: i32 = 2461;
 /// Client dogma/const.py attributeMaxCharacterSkillPointLimit.
 const MAX_CHARACTER_POINTS: i32 = 2459;
+/// Windows Python 2 promotes larger integers to PyLong, which the injector
+/// animation's `Tr2CurveScalar.AddKey` binding rejects (`skillInjectorBarAmountLabel.py`,
+/// `carbonui/uianimations.py GetScalar`). This limits injection, not persisted SP.
+const MAX_INJECTOR_FREE_POINTS: i64 = i32::MAX as i64;
 
 struct Credit { item: i64, observed: Option<f64>, uses: i64 }
 
@@ -347,12 +353,16 @@ pub async fn inject_tx<O: SkillEffects>(tx: &(impl SkillExecutor + ?Sized), outb
             let mut credits = if alpha { Vec::new() } else { credits(tx, sde, char_id, now).await? };
             let count = credits.iter().try_fold(0_i64, |sum, c| sum.checked_add(c.uses).ok_or_else(refusal))?;
             let (amount, mut used) = checked_injector_yield(&sde, item.type_id, quantity, total, count)?;
+            let new_balance = balance.checked_add(amount).filter(|new| balance <= MAX_INJECTOR_FREE_POINTS && *new <= MAX_INJECTOR_FREE_POINTS)
+                .ok_or_else(|| user_error(messages::MSG_INJECTOR_SKILL_POINT_LIMIT_REACHED, vec![
+                    ("typeID".into(), Value::Int(i64::from(item.type_id))),
+                    ("limit".into(), Value::Int(MAX_INJECTOR_FREE_POINTS)),
+                ]))?;
             if check { return Ok(false); }
             if let Some(deadline) = deadline { super::alpha_injections::claim_tx(tx, char_id, now, deadline).await?; }
             let progress = super::completion::apply_plan_tx(tx, outbox, sde, &plan).await?;
             let accrued = super::training::in_training_sp(tx, char_id, now).await?;
             infinity_storage::dao::skills::training::write_skills(tx, char_id, &super::training::plan_skills(&[], accrued)).await.map_err(db_err)?;
-            let new_balance = balance.checked_add(amount).ok_or_else(refusal)?;
             let cargo_changed = infinity_service::inventory::is_cycle_cargo_flag(item.flag_id);
             consume(tx, outbox, item, quantity).await?;
             if !infinity_storage::dao::characters::attributes::replace_free_points(tx, char_id, balance, new_balance).await.map_err(db_err)? { return Err(refusal()); }

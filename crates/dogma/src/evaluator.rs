@@ -140,7 +140,7 @@ impl Evaluator {
             return value;
         }
         let base = self.base(key, attr);
-        if attr == ATTR_SKILL_LEVEL && matches!(key, Key::Skill(_)) { return base; }
+        if attr == ATTR_SKILL_LEVEL && matches!(key, Key::Skill(_) | Key::Adaption(_)) { return base; }
         if matches!(key, Key::Projected(_)) { return base; }
         if !visiting.insert((key, attr)) {
             return base;

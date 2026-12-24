@@ -1,6 +1,7 @@
 //! Closed alliance governance, admission, rows and ordered notification policy.
 //! Mirrors the alliance registry client using game alliance and corporation DAOs.
 //! Live sovereignty admission, law barriers and World publication remain upper adapters.
+//! Membership inherits militia affiliation through the shared lower enlistment resolver.
 use infinity_service::corporation::membership;
 use infinity_storage::dao::alliances as dao;
 use infinity_service::values::crowset; use infinity_service::call::{db_err, notify_error, Call, CallError, CallResult};
@@ -248,16 +249,27 @@ pub(crate) async fn queue_founded(db: &(impl Executor + ?Sized), outbox: &mut im
 
 /// Put `corp` in `alliance` (or none): history, and every member's session.
 pub(crate) async fn set_alliance<O: AllianceEffects>(db: &(impl Executor + ?Sized), outbox: &mut O, corp: i64, alliance: Option<i64>, now: i64, admitted: &O::Admitted) -> Result<(), CallError> {
+    if let Some(alliance) = alliance {
+        crate::facwar::organizations::check_alliance_destination(db, corp, alliance).await?;
+    }
+    let old_faction = crate::facwar::organizations::effective_faction_in(db, corp).await?;
     outbox.apply_alliance_change(db, corp, now, admitted).await?;
     if dao::set_corporation_alliance(db, corp, alliance, now).await.map_err(db_err)? == 0 {
         return Err(notify_error(messages::TARGET_CORP_ALREADY_IN_ALLIANCE));
     }
     dao::insert_history(db, corp, alliance, now, infinity_core::time::filetime_now()).await.map_err(db_err)?;
+    let new_faction = crate::facwar::organizations::effective_faction_in(db, corp).await?;
+    if old_faction != new_faction { outbox.corporation_faction(corp, new_faction); }
     let value = alliance.map(Value::Int).unwrap_or(Value::None);
     let members = pilots(db, None, Some(corp)).await?;
     outbox.invalidate_sources(db, &members).await?;
     for char_id in members {
-        outbox.notify_pilot(char_id, "__session", vec![Value::tuple([Value::str("allianceid"), value.clone()])]);
+        let enlistment = crate::facwar::membership::resolve_in(db, char_id).await?;
+        outbox.notify_pilot(char_id, "__session", vec![
+            Value::tuple([Value::str("allianceid"), value.clone()]),
+            Value::tuple([Value::str("warfactionid"), enlistment.faction_id.map(Value::Int).unwrap_or(Value::None)]),
+        ]);
+        crate::facwar::membership::notify_state(outbox, char_id, enlistment);
     }
     Ok(())
 }

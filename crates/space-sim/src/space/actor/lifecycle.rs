@@ -155,6 +155,7 @@ pub(super) async fn try_idle_stop(
         return false;
     }
     if reply.send(Ok(StopDecision::Stopping)).is_err() { return false; }
+    system.ess_clear_links();
     state.control.as_ref().unwrap().stopping.store(true, Ordering::Release);
     receiver.close();
     true

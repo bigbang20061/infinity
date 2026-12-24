@@ -6,8 +6,8 @@ const DATA: &str = include_str!("../../../../lua/content/daily_goals/data/daily_
 #[test]
 fn authored_dataset_has_distinct_eligible_pools_and_tracks() {
     let data: Definitions = serde_json::from_str(DATA).unwrap();
-    assert_eq!(data.ordinary().len(), 10);
-    assert_eq!(data.slot_pools().iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 2]);
+    assert_eq!(data.ordinary().len(), 12);
+    assert_eq!(data.slot_pools().iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 4]);
     for pool in data.slot_pools() {
         for key in pool { assert!(data.ordinary().iter().any(|goal| &goal.key == key)); }
     }
@@ -21,15 +21,18 @@ fn authored_dataset_has_distinct_eligible_pools_and_tracks() {
 #[test]
 fn content_requires_real_method_metadata() {
     let sde = infinity_sde::testing::empty(crate::sde::dbuff::BINDING_BYTES, crate::tests::SUPER_WEAPON_CONTENT);
-    assert!(model::parse(DATA.as_bytes(), "2", ValidationContext::Activation(&sde)).is_err());
+    assert!(model::parse(DATA.as_bytes(), "3", ValidationContext::Activation(&sde)).is_err());
     assert!(model::parse(DATA.as_bytes(), "wrong-version", ValidationContext::Retained).is_err());
 }
 
 #[test]
 fn retained_parser_keeps_structural_and_wire_validation() {
     use serde_json::json;
+    let retained = model::parse(include_bytes!("fixtures/version2.json"), "2", ValidationContext::Retained).unwrap();
+    assert_eq!(retained.ordinary().len(), 10);
+    assert_eq!(retained.slot_pools().iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 2]);
     let original: serde_json::Value = serde_json::from_str(DATA).unwrap();
-    let parse = |v: &serde_json::Value| model::parse(&serde_json::to_vec(v).unwrap(), "2", ValidationContext::Retained);
+    let parse = |v: &serde_json::Value| model::parse(&serde_json::to_vec(v).unwrap(), "3", ValidationContext::Retained);
     assert!(parse(&original).is_ok());
     let mut invalid = original.clone();
     invalid["ordinary"][0]["method"]["kind"] = json!("not_a_method");
@@ -116,12 +119,12 @@ async fn actual_parse_validates_content_and_wire_bounds() {
     use serde_json::json;
     let db = crate::db::Db::connect(&crate::tests::database::test_database()).await.unwrap();
     let sde = crate::sde::load(&db).await.expect("native SDE is required");
-    let parse = |v: &serde_json::Value| model::parse(&serde_json::to_vec(v).unwrap(), "2", ValidationContext::Activation(&sde));
+    let parse = |v: &serde_json::Value| model::parse(&serde_json::to_vec(v).unwrap(), "3", ValidationContext::Activation(&sde));
     let original: serde_json::Value = serde_json::from_str(DATA).unwrap();
     let defs = parse(&original).expect("production definitions require actual method metadata in both locales");
-    assert_eq!(defs.ordinary().len(), 10);
-    assert_eq!(defs.slot_pools().iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 2]);
-    assert_eq!(defs.ordinary().iter().map(|t| t.target).collect::<Vec<_>>(), [25, 10000, 1000, 3, 100, 3, 1000, 5, 500, 500]);
+    assert_eq!(defs.ordinary().len(), 12);
+    assert_eq!(defs.slot_pools().iter().map(Vec::len).collect::<Vec<_>>(), [3, 3, 4]);
+    assert_eq!(defs.ordinary().iter().map(|t| t.target).collect::<Vec<_>>(), [25, 10000, 1000, 3, 100, 3, 1000, 5, 500, 500, 1, 1]);
     assert!(defs.ordinary().iter().all(|t| matches!(t.rewards.as_slice(), [Reward::Evermark { amount: 500 }])));
     assert_eq!(defs.bonus().target, 2);
     assert!(matches!(defs.bonus().rewards.first(), Some(Reward::SkillPoints { amount: 10000 })));

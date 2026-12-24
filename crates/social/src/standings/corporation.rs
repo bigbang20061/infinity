@@ -27,17 +27,23 @@ async fn contributions(db: &(impl Executor + ?Sized), sde: &Sde, corporation: i6
 
 pub(super) async fn standings(db: &(impl Executor + ?Sized), sde: &Sde, me: i64, policy: &Policy, now: i64) -> Result<Value, CallError> {
     let Some(org) = members::organization(db, me).await.map_err(db_err)? else { return Ok(rowset(&["fromID", "standing"], vec![])); };
-    let rows = contributions(db, sde, org.corporation_id, None, policy, now).await?;
+    let rows = values(db, sde, org.corporation_id, policy, now).await?;
+    Ok(rowset(&["fromID", "standing"], rows.into_iter().map(|(from, standing)| vec![Value::Int(from), Value::Float(standing)]).collect()))
+}
+
+/// Current members' policy-qualified NPC standings, shared by station office admission.
+pub async fn values(db: &(impl Executor + ?Sized), sde: &Sde, corporation: i64, policy: &Policy, now: i64) -> Result<BTreeMap<i64, f64>, CallError> {
+    let rows = contributions(db, sde, corporation, None, policy, now).await?;
     let mut totals = BTreeMap::<i64, (f64, i64)>::new();
     for row in rows {
         let entry = totals.entry(row.from_id).or_default();
         entry.0 += row.standing;
         entry.1 += 1;
     }
-    Ok(rowset(&["fromID", "standing"], totals.into_iter().map(|(from, (sum, count))| {
+    Ok(totals.into_iter().map(|(from, (sum, count))| {
         let standing = match policy.aggregation { Aggregation::ArithmeticMean => sum / count as f64 };
-        vec![Value::Int(from), Value::Float(standing)]
-    }).collect()))
+        (from, standing)
+    }).collect())
 }
 
 pub(super) async fn compositions(db: &(impl Executor + ?Sized), sde: &Sde, args: &[Value], policy: &Policy, now: i64) -> Result<Value, CallError> {

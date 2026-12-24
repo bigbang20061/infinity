@@ -111,6 +111,9 @@ impl Capture {
             "freelance-queries"=>("services::projects::tests::freelance::queries_participation::real_freelance_queries_definitions_discovery_and_participation_capture","strict"),
             "freelance-sources"=>("services::projects::tests::freelance::sources_terminal::real_external_contribution_claim_acl_and_terminal_capture","strict"),
             "freelance-station"=>("services::projects::tests::freelance::station_delivery::real_station_escrow_partial_return_failure_and_restart_capture","strict"),
+            "fw-corporation"=>("services::projects::tests::producers::warfare::real_fw_capture_defense_projects_drain_and_claim","published-not-covered"),
+            "freelance-fw"=>("services::projects::tests::freelance::warfare::real_fw_freelance_archetype_owner_filters_external_drain_and_claim","published-not-covered"),
+            "fw-daily"=>("services::projects::tests::warfare::real_fw_daily_templates_terminal_receipts_and_evermark_claims","published-not-covered"),
             _=>panic!("capture scope requires a fixed registered real exact"),
         };
         let freelance = name.starts_with("freelance-");

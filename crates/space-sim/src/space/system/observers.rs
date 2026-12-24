@@ -190,6 +190,7 @@ impl System {
         let tickets = self.scene_observers(&DestinyAudience::ExactEgo(departed));
         let (id, character) = (ball.id, ball.char_id);
         self.add_ship(ball);
+        self.inherit_disconnect_loss(departed, id, expected.is_none());
         let replacement = self.capture_ball(id).expect("inserted ball");
         if tickets.is_empty() { return; }
         self.actions.push_back((self.current_time, Box::new(move |s, _| {

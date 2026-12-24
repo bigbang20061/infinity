@@ -4,8 +4,9 @@
 //! `GetClientStates`) and the GM `/cwatch`/`/naughty` commands consume these;
 //! the slash service owns authorization and reply text (`messages::gm`),
 //! while ordinary service refusals use `messages::crimewatch`. Timer writes
-//! are absolute resets through the shared timer mechanism; safety writes are
-//! one guarded update with no push, no SessionChange and no enforcement.
+//! are absolute resets through the shared timer mechanism; PvP resets also
+//! replace the durable filament floor. Safety writes are one guarded update
+//! with no push, no SessionChange and no enforcement.
 //! `/naughty` admits everything inside a single actor turn (live session,
 //! same ship, live membership, deadline writes, pilot notices, flag roster
 //! and ticket reservation), so a stale session or a racing clear can never
@@ -107,9 +108,16 @@ async fn stored_safety(db: &(impl Executor + ?Sized), character: i64) -> Result<
     SafetyLevel::from_stored(level)
 }
 
-/// The character's six live deadlines and persisted safety.
+/// The character's six live deadlines and persisted safety. The durable
+/// filament floor participates even before the client's login-state request.
 pub(crate) async fn snapshot(db: &Db, character: i64) -> Result<Snapshot, CallError> {
-    Ok(snapshot_with(stored_safety(db, character).await?, character))
+    let durable = infinity_storage::dao::characters::crimewatch::durable_state(db, character).await.map_err(db_err)?
+        .ok_or_else(unavailable)?;
+    let mut snapshot = snapshot_with(SafetyLevel::from_stored(durable.safety_level)?, character);
+    if durable.pvp_until > filetime_now() {
+        snapshot.pvp = Some(snapshot.pvp.unwrap_or(0).max(durable.pvp_until));
+    }
+    Ok(snapshot)
 }
 
 /// Snapshot the in-memory deadlines alongside an already-read safety level.
@@ -150,6 +158,10 @@ pub(crate) async fn set_timer(db: &Db, world: &Arc<World>, character: i64, chang
         filetime_now().checked_add(ticks)
             .ok_or_else(|| notify_error(messages::crimewatch::DURATION_INVALID))?
     };
+    if change.kind == TimerKind::Pvp {
+        infinity_storage::dao::characters::crimewatch::set_pvp(db, character, deadline).await.map_err(db_err)?
+            .ok_or_else(unavailable)?;
+    }
     timers::set(world, character, change.kind, deadline, false).await;
     if change.kind == TimerKind::Criminal && deadline > 0 {
         let generation = {
@@ -166,6 +178,8 @@ pub(crate) async fn set_timer(db: &Db, world: &Arc<World>, character: i64, chang
 /// rights are deliberately preserved.
 pub(crate) async fn clear(db: &Db, world: &Arc<World>, character: i64) -> Result<Snapshot, CallError> {
     let safety = stored_safety(db, character).await?;
+    infinity_storage::dao::characters::crimewatch::set_pvp(db, character, 0).await.map_err(db_err)?
+        .ok_or_else(unavailable)?;
     // Kill the queued response before any mutation or publish; the criminal
     // write inside `reset` also removes tickets reserved meanwhile, in the
     // same critical section as the deadline resets.

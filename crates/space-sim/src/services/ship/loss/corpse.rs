@@ -9,7 +9,7 @@ use infinity_sde::Sde;
 
 pub(super) async fn create(
     ex: &(impl Executor + ?Sized), sde: &Sde, source: i64, owner: i64,
-    system: i64, position: [f64; 3], lethal_at: i64, killmail: i64, lifetime_seconds: i64,
+    system: i64, position: [f64; 3], lethal_at: i64, killmail: i64, lifetime_seconds: i64, war_faction: Option<i64>,
 ) -> Result<Option<infinity_storage::dao::killmails::loss::DebrisOutcome>, CallError> {
     let victim = infinity_storage::dao::characters::social::public_info(ex, owner, FILETIME_SECOND,
         infinity_core::consts::FILETIME_UNIX_EPOCH).await.map_err(db_err)?
@@ -24,6 +24,7 @@ pub(super) async fn create(
     let deadline = lethal_at.checked_add(duration)
         .ok_or_else(|| CallError::Internal(anyhow::anyhow!("corpse deadline overflow")))?;
     let root = creation::positioned(ex, kind, owner, system, position).await.map_err(db_err)?;
+    infinity_storage::dao::items::facwar::capture(ex, root, war_faction).await.map_err(db_err)?;
     if !inventory::rename(ex, root, &victim.name, owner, kind, system, 0, i32::MAX).await.map_err(db_err)? {
         return Err(CallError::Internal(anyhow::anyhow!("corpse name refused")));
     }

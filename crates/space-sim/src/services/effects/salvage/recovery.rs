@@ -385,6 +385,7 @@ async fn run_business(
                 .min_by_key(|t| t.type_id).map(|t| (t.type_id, t.radius));
             let (kind, radius) = container.ok_or_else(|| CallError::Internal(anyhow::anyhow!("cargo container type missing")))?;
             let id = creation::positioned(ex, kind, wreck.owner_id, system, wreck.pos).await.map_err(db_err)?;
+            infinity_storage::dao::items::facwar::copy_root(ex, target, id).await.map_err(db_err)?;
             // The frozen rights move before the old root dies: no salvager
             // attribution and no independent rights row on the replacement.
             infinity_storage::dao::items::loot_rights::move_root(ex, target, id).await.map_err(db_err)?;
@@ -406,6 +407,7 @@ async fn run_business(
             replacement.radius = radius.unwrap_or(f64::from(wreck.radius)) as f32;
             replacement.vel = [0.0; 3]; replacement.old_vel = [0.0; 3]; replacement.old_pos = replacement.pos;
             replacement.slim.clear();
+            replacement.set_war_faction_id(wreck.war_faction_id());
             replacement.slim.push(("isEmpty", Value::Bool(false)));
             if let Some(stored) = &stored {
                 replacement.slim.push(("lootRights", crate::services::crimewatch::loot::rights_value(&stored.rights)));

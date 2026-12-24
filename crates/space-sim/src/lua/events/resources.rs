@@ -58,7 +58,7 @@ impl LuaField for HackKind {
 }
 impl LuaField for LoyaltyReason {
     fn value(&self, lua: &Lua) -> mlua::Result<mlua::Value> {
-        Ok(mlua::Value::String(lua.create_string(match self { Self::MissionReward => "mission_reward", Self::GmAdjustment => "gm_adjustment", Self::StorePurchase => "store_purchase", Self::ChipExchange => "chip_exchange", Self::DailyReward => "daily_reward", Self::DailyCompletion => "daily_completion" })?))
+        Ok(mlua::Value::String(lua.create_string(match self { Self::MissionReward => "mission_reward", Self::FactionWarfare => "faction_warfare", Self::GmAdjustment => "gm_adjustment", Self::StorePurchase => "store_purchase", Self::ChipExchange => "chip_exchange", Self::DailyReward => "daily_reward", Self::DailyCompletion => "daily_completion" })?))
     }
 }
 resource_events! {

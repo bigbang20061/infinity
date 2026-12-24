@@ -4,8 +4,12 @@
 //! `eve/client/script/ui/shared/mapView/filters/mapFilterJobs24Hours.py`.
 //! DAOs read map telemetry and industry jobs; visits persist independently of
 //! history retention. World/actor crash gaps can lose telemetry observations.
-//! Topology, cynos and faction warfare are not supported by this telemetry.
+//! Live presence and permitted beacon overlays read World/fleet state, and agent
+//! standings use shared raw standing rows (the client applies skill bonuses). Topology and faction
+//! warfare history are not supported by this telemetry.
 mod map;
+mod live;
+#[cfg(all(test, feature = "tests-content"))] mod live_tests;
 pub(crate) mod events;
 pub(crate) mod retention;
 #[cfg(all(test, feature = "tests-content"))] mod tests;

@@ -255,29 +255,28 @@ async fn apply_mutation(c: &mut Client, operation: Mutation) -> Result<Option<i6
     }
 }
 
-async fn run_adaption(c: &mut Client, invocation: AdaptionInvocation<'_>, snapshot: infinity_storage::dao::ship_adaption::Snapshot, live: &AtomicBool, deadline: tokio::time::Instant) -> Result<Value, CallError> {
-    use crate::{lua::content::{adaption, protocol::{self, Identity, Response}}, services::{ship_adaption::{model::Request, operations, policy::{self, Input}, wire}}}; use infinity_service::call::db_err;
+async fn run_adaption(c: &mut Client, invocation: AdaptionInvocation<'_>, snapshot: infinity_storage::dao::ship_adaption::FullSnapshot, live: &AtomicBool, deadline: tokio::time::Instant) -> Result<Value, CallError> {
+    use crate::{lua::content::adaption, services::ship_adaption::{model::Request, operations, policy::{self, Input, NodeAction}, wire}}; use infinity_service::call::db_err;
     let AdaptionInvocation { host, pin, request, identity, user } = invocation;
     let definitions = pin.adaption().ok_or_else(|| db_err(anyhow::anyhow!("missing adaptation catalogue")))?.clone();
     let character = identity.char_id;
     if c.login.user_id != user || c.session.int("charid") != Some(character) {
         return Err(operations::refusal(&definitions, adaption::INVALID));
     }
-    let wire_identity = || Identity { user, character };
     match request {
         Request::Tree(tree) => {
             if !definitions.published_tree(tree) { return Err(operations::refusal(&definitions, adaption::INVALID)); }
-            let text = protocol::encode_content_text(Response::Tree { identity: wire_identity(), tree }).map_err(db_err)?;
+            let text = wire::tree(&definitions, &snapshot, user, character, tree, None, &[])?;
             c.notify("OnTreeResponsed", vec![Value::str(text)]);
             return Ok(Value::None);
         }
         Request::Missions => {
-            let text = protocol::encode_content_text(Response::Mission { identity: wire_identity() }).map_err(db_err)?;
+            let text = wire::missions(&snapshot, user, character)?;
             c.notify("OnMissionResponsed", vec![Value::str(text)]);
             return Ok(Value::None);
         }
         Request::User => {
-            let text = wire::user(&definitions, &snapshot, user, character)?;
+            let text = wire::user(&definitions, &snapshot.ledger, user, character)?;
             c.notify("OnUserResponsed", vec![Value::str(text)]);
             return Ok(Value::None);
         }
@@ -287,12 +286,26 @@ async fn run_adaption(c: &mut Client, invocation: AdaptionInvocation<'_>, snapsh
             let credit = policy::conversion(&c.sde, &definitions, row.type_id, quantity);
             let input = Input { definitions: definitions.clone(), item_type: Some(row.type_id), quantity, credit, issuer: 0, chips: Arc::new(Vec::new()) };
             let plan = policy::plan(&pin, input, deadline.into_std())?.ok_or_else(|| operations::refusal(&definitions, adaption::ITEM))?;
-            return submit_adaption(c, host.clone(), pin, identity, user, snapshot.revision(), plan, Some(item), live, deadline).await;
+            return submit_adaption(c, host.clone(), pin, identity, user, snapshot.ledger.revision(), plan, Some(item), live, deadline).await;
         }
         Request::Exchange { issuer, chips } => {
             let input = Input { definitions: definitions.clone(), item_type: None, quantity: 0, credit: None, issuer, chips: Arc::new(chips) };
             let plan = policy::plan(&pin, input, deadline.into_std())?.ok_or_else(|| operations::refusal(&definitions, adaption::CHIPS))?;
-            return submit_adaption(c, host.clone(), pin, identity, user, snapshot.revision(), plan, None, live, deadline).await;
+            return submit_adaption(c, host.clone(), pin, identity, user, snapshot.ledger.revision(), plan, None, live, deadline).await;
+        }
+        Request::Unlock { node, offered } => {
+            let level = snapshot.nodes.iter().find(|row| row.node_id == i64::from(node)).map_or(0, |row| row.level);
+            let plan = policy::plan_node(&pin, NodeAction::Unlock { node, level: u32::try_from(level).map_err(db_err)?, offered: Arc::new(offered) }, deadline.into_std())?;
+            return submit_adaption(c, host.clone(), pin, identity, user, snapshot.ledger.revision(), plan, None, live, deadline).await;
+        }
+        Request::Assign(node) => {
+            let plan = policy::plan_node(&pin, NodeAction::Assign { node }, deadline.into_std())?;
+            return submit_adaption(c, host.clone(), pin, identity, user, snapshot.ledger.revision(), plan, None, live, deadline).await;
+        }
+        Request::Finish(node) => {
+            let online_qa = c.session.int("role").is_some_and(|role| role & infinity_core::consts::ROLE_QA != 0);
+            let plan = policy::plan_node(&pin, NodeAction::Finish { node, online_qa }, deadline.into_std())?;
+            return submit_adaption(c, host.clone(), pin, identity, user, snapshot.ledger.revision(), plan, None, live, deadline).await;
         }
     }
 }
@@ -308,7 +321,7 @@ async fn submit_adaption(c: &Client, host: Arc<crate::lua::reload::Host>, pin: c
         return Err(CallError::Internal(super::super::vm::budget_exceeded().into()));
     }
     tokio::spawn(async move {
-        let _market = infinity_economy::market::lock().await;
+        let _market = if plan.economic() { Some(infinity_economy::market::lock().await) } else { None };
         let result = match host.admit(&pin) {
             Ok(admitted) => match plan.admit(Arc::new(admitted)) {
                 Ok(Some(plan)) => operations::commit(&db, &world, &sender, sde, identity, user, expected, Arc::new(plan), item).await,
@@ -404,8 +417,8 @@ pub(crate) async fn invoke(c: &mut Client, lua: &Lua, invocation: super::super::
                             Err(crate::services::ship_adaption::operations::refusal(definitions, crate::lua::content::adaption::INVALID))
                         } else {
                             match infinity_storage::dao::characters::selection::owns(&c.db, character, invocation.user).await.map_err(infinity_service::call::db_err) {
-                                Ok(true) => match infinity_storage::dao::ship_adaption::snapshot(&c.db, character).await.map_err(infinity_service::call::db_err) {
-                                    Ok(snapshot) => { let revision = snapshot.revision(); prepared = Some((ContentInvocation::Adaption(invocation), snapshot)); Ok(revision) }
+                                Ok(true) => match infinity_storage::dao::ship_adaption::full_snapshot(&c.db, character).await.map_err(infinity_service::call::db_err) {
+                                    Ok(snapshot) => { let revision = snapshot.ledger.revision(); prepared = Some((ContentInvocation::Adaption(invocation), snapshot)); Ok(revision) }
                                     Err(error) => Err(error),
                                 },
                                 Ok(false) => Err(crate::services::ship_adaption::operations::refusal(definitions, crate::lua::content::adaption::INVALID)),
@@ -424,7 +437,7 @@ pub(crate) async fn invoke(c: &mut Client, lua: &Lua, invocation: super::super::
                 }
                 Some(Request::ContentCommit(ContentKind::ShipAdaption, revision, tx)) => {
                     let result = match prepared.take() {
-                        Some((ContentInvocation::Adaption(invocation), snapshot)) if revision == Some(snapshot.revision()) => tokio::select! {
+                        Some((ContentInvocation::Adaption(invocation), snapshot)) if revision == Some(snapshot.ledger.revision()) => tokio::select! {
                             result = run_adaption(c, invocation, snapshot, &live, deadline) => result,
                             _ = tokio::time::sleep_until(deadline) => return Err(CallError::Internal(super::super::vm::budget_exceeded().into())),
                         },

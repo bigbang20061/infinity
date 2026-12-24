@@ -177,6 +177,9 @@ ALTER TABLE game.characters ADD COLUMN IF NOT EXISTS paperdoll_state integer NOT
 ALTER TABLE game.characters ADD COLUMN IF NOT EXISTS safety_level bigint NOT NULL DEFAULT 2
     CHECK (safety_level BETWEEN 0 AND 2);
 
+-- dao/characters/crimewatch: durable filament PvP floor, FILETIME ticks.
+ALTER TABLE game.characters ADD COLUMN IF NOT EXISTS pvp_until bigint NOT NULL DEFAULT 0 CHECK (pvp_until >= 0);
+
 -- dao/characters/jump_timers: wall-clock direct-jump deadlines, lazily expired.
 ALTER TABLE game.characters ADD COLUMN IF NOT EXISTS jump_activation_until bigint NOT NULL DEFAULT 0;
 ALTER TABLE game.characters ADD COLUMN IF NOT EXISTS jump_fatigue_until bigint NOT NULL DEFAULT 0;
@@ -2116,6 +2119,16 @@ CREATE TABLE IF NOT EXISTS game.exploration_scanned (
     PRIMARY KEY (character_id, site_id)
 );
 
+-- Exploration polarization is keyed by the lower endpoint; collapse clears it atomically.
+CREATE TABLE IF NOT EXISTS game.wormhole_polarizations (
+    character_id bigint NOT NULL REFERENCES game.characters(character_id) ON DELETE CASCADE,
+    connection_id bigint NOT NULL REFERENCES game.exploration_sites(site_id) ON DELETE CASCADE,
+    expires_at bigint NOT NULL,
+    PRIMARY KEY (character_id, connection_id)
+);
+CREATE INDEX IF NOT EXISTS wormhole_polarizations_connection
+    ON game.wormhole_polarizations (connection_id);
+
 -- Mission content beyond kill missions (services/missions.rs): talk-to-agent, courier,
 -- trade and agent-interaction steps, and the epic arc a mission belongs to.
 ALTER TABLE game.agent_missions ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'kill';
@@ -2126,6 +2139,8 @@ ALTER TABLE game.agent_missions ADD COLUMN IF NOT EXISTS cargo_qty integer;
 -- Mission bonus quotes freeze the SDE's whole-ISK reward and interval in minutes.
 ALTER TABLE game.agent_missions ADD COLUMN IF NOT EXISTS bonus_isk bigint NOT NULL DEFAULT 0;
 ALTER TABLE game.agent_missions ADD COLUMN IF NOT EXISTS bonus_minutes bigint NOT NULL DEFAULT 0;
+-- Accepted-instance provenance is captured by the mission owner; legacy NULL is unknown.
+ALTER TABLE game.agent_missions ADD COLUMN IF NOT EXISTS fact_origin text;
 -- Epic arc progress per character: steps unlocked, accepted, completed or quit.
 CREATE TABLE IF NOT EXISTS game.epic_arc_missions (
     character_id bigint NOT NULL,
@@ -2289,6 +2304,68 @@ CREATE TABLE IF NOT EXISTS game.ship_adaption_chips (
     balance bigint NOT NULL CHECK (balance >= 0 AND balance <= 4294967295),
     PRIMARY KEY (character_id, type_id)
 );
+
+-- Durable adaptation progression; the existing subject owns the content version.
+CREATE TABLE IF NOT EXISTS game.ship_adaption_nodes (
+    character_id bigint NOT NULL REFERENCES game.ship_adaption_characters(character_id),
+    node_id bigint NOT NULL,
+    level bigint NOT NULL CHECK (level > 0),
+    updated_at bigint NOT NULL,
+    PRIMARY KEY (character_id, node_id)
+);
+CREATE TABLE IF NOT EXISTS game.ship_adaption_missions (
+    character_id bigint NOT NULL REFERENCES game.ship_adaption_characters(character_id),
+    node_id bigint NOT NULL,
+    progress bigint NOT NULL DEFAULT 0 CHECK (progress >= 0),
+    active boolean NOT NULL DEFAULT false,
+    completed boolean NOT NULL DEFAULT false,
+    updated_at bigint NOT NULL,
+    PRIMARY KEY (character_id, node_id),
+    CHECK (NOT (active AND completed))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ship_adaption_missions_one_active_idx
+    ON game.ship_adaption_missions (character_id) WHERE active;
+
+-- Retained task policy, exact binary carry and historical assignment intervals.
+ALTER TABLE game.ship_adaption_missions
+    ADD COLUMN IF NOT EXISTS generation bigint NOT NULL DEFAULT 1 CHECK (generation > 0),
+    ADD COLUMN IF NOT EXISTS task_namespace text NOT NULL DEFAULT 'ship_adaption' CHECK (task_namespace = 'ship_adaption'),
+    ADD COLUMN IF NOT EXISTS task_version text,
+    ADD COLUMN IF NOT EXISTS carry jsonb NOT NULL DEFAULT '{"coefficient":"0","exponent":0}'::jsonb;
+UPDATE game.ship_adaption_missions m SET task_version = s.content_version
+    FROM game.ship_adaption_characters s
+    WHERE s.character_id = m.character_id AND m.task_version IS NULL;
+ALTER TABLE game.ship_adaption_missions ALTER COLUMN task_version SET NOT NULL;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'game.ship_adaption_missions'::regclass
+        AND conname = 'ship_adaption_missions_task_version_fk') THEN
+        ALTER TABLE game.ship_adaption_missions ADD CONSTRAINT ship_adaption_missions_task_version_fk
+            FOREIGN KEY (task_namespace, task_version)
+            REFERENCES game.lua_content_versions(namespace, version) ON DELETE RESTRICT;
+    END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS ship_adaption_missions_generation_idx
+    ON game.ship_adaption_missions (character_id, node_id, generation);
+CREATE TABLE IF NOT EXISTS game.ship_adaption_intervals (
+    interval_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    character_id bigint NOT NULL,
+    node_id bigint NOT NULL,
+    generation bigint NOT NULL,
+    started_at bigint NOT NULL,
+    ended_at bigint,
+    FOREIGN KEY (character_id, node_id, generation)
+        REFERENCES game.ship_adaption_missions(character_id, node_id, generation),
+    CHECK (ended_at IS NULL OR ended_at >= started_at)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ship_adaption_intervals_one_open_idx
+    ON game.ship_adaption_intervals (character_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS ship_adaption_intervals_task_time_idx
+    ON game.ship_adaption_intervals (character_id, node_id, generation, started_at);
+INSERT INTO game.ship_adaption_intervals (character_id, node_id, generation, started_at)
+    SELECT m.character_id, m.node_id, m.generation, m.updated_at FROM game.ship_adaption_missions m
+    WHERE m.active AND NOT EXISTS (
+        SELECT 1 FROM game.ship_adaption_intervals i WHERE i.character_id = m.character_id AND i.ended_at IS NULL);
 
 -- Sovereignty Hub persistence (dao/sovereignty); callers lock policy before systems.
 CREATE TABLE IF NOT EXISTS game.sov_systems (
@@ -2832,6 +2909,24 @@ CREATE TABLE IF NOT EXISTS game.progress_events (
     ordinal bigint NOT NULL,
     subject_character_id bigint,
     UNIQUE (source_namespace, source_key)
+);
+
+-- Accepted target occurrences only; progress_events retains canonical source identity.
+CREATE TABLE IF NOT EXISTS game.ship_adaption_accepted (
+    character_id bigint NOT NULL,
+    node_id bigint NOT NULL,
+    generation bigint NOT NULL,
+    target_kind bigint NOT NULL CHECK (target_kind IN (0, 1)),
+    target_id bigint NOT NULL,
+    occurred_at bigint NOT NULL,
+    source_namespace text NOT NULL,
+    source_key text NOT NULL,
+    source_ordinal bigint NOT NULL,
+    PRIMARY KEY (character_id, node_id, generation, target_kind, target_id, occurred_at),
+    FOREIGN KEY (character_id, node_id, generation)
+        REFERENCES game.ship_adaption_missions(character_id, node_id, generation),
+    FOREIGN KEY (source_namespace, source_key)
+        REFERENCES game.progress_events(source_namespace, source_key) ON DELETE RESTRICT
 );
 
 -- One-time handoff from process-local exploration IDs to durable sequence values.
@@ -3880,6 +3975,8 @@ CREATE TABLE IF NOT EXISTS game.achievement_reward_claims (
 ALTER TABLE game.exploration_sites ADD COLUMN IF NOT EXISTS successful_participants bigint[] NOT NULL DEFAULT '{}';
 ALTER TABLE game.exploration_sites ADD COLUMN IF NOT EXISTS completed_at bigint;
 ALTER TABLE game.exploration_sites ADD COLUMN IF NOT EXISTS mandatory_containers bigint[];
+-- Successful hacks retain their original contributor context; old sites stay unknown.
+ALTER TABLE game.exploration_sites ADD COLUMN IF NOT EXISTS successful_hacks jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 -- Personal mercenary den economy; deliberately no skyhook FK: loss leaves an orphan.
 CREATE TABLE IF NOT EXISTS game.mercenary_dens (
@@ -3946,6 +4043,8 @@ CREATE TABLE IF NOT EXISTS game.dungeon_instances (
     terminal_at bigint,
     generation bigint NOT NULL DEFAULT 0
 );
+-- Runtime provenance is supplied on creation; legacy NULL remains unknown.
+ALTER TABLE game.dungeon_instances ADD COLUMN IF NOT EXISTS fact_origin text;
 CREATE INDEX IF NOT EXISTS dungeon_instances_system_idx ON game.dungeon_instances(system_id);
 CREATE TABLE IF NOT EXISTS game.dungeon_instance_waves (
     site_id bigint NOT NULL REFERENCES game.dungeon_instances(site_id),
@@ -3988,6 +4087,8 @@ CREATE TABLE IF NOT EXISTS game.abyssal_runs (
  CHECK((started_at IS NULL) = (deadline IS NULL)),
  CHECK(deadline IS NULL OR deadline > started_at)
 );
+-- Runtime provenance is supplied on creation; legacy NULL remains unknown.
+ALTER TABLE game.abyssal_runs ADD COLUMN IF NOT EXISTS fact_origin text;
 CREATE TABLE IF NOT EXISTS game.abyssal_members (
  run_id bigint NOT NULL REFERENCES game.abyssal_runs(run_id),
  character_id bigint NOT NULL, ship_id bigint NOT NULL, generation bigint NOT NULL,
@@ -4022,3 +4123,334 @@ CREATE TABLE IF NOT EXISTS game.abyssal_objects (
 );
 CREATE INDEX IF NOT EXISTS abyssal_object_room ON game.abyssal_objects(run_id,room,generation);
 CREATE INDEX IF NOT EXISTS abyssal_active_runs ON game.abyssal_runs(run_id) WHERE state IN ('open','running','evacuating');
+
+-- ESS banks, contributions, thefts and automatic payout recipients (dao/ess).
+CREATE TABLE IF NOT EXISTS game.ess_systems (
+    solar_system_id bigint PRIMARY KEY CHECK (solar_system_id > 0),
+    ess_item_id bigint NOT NULL UNIQUE CHECK (ess_item_id > 0),
+    dbs_output_ppm bigint NOT NULL CHECK (dbs_output_ppm > 0),
+    main_bank_isk numeric(36,2) NOT NULL CHECK (main_bank_isk BETWEEN 0 AND 9999999999999999999999999999999999.99),
+    reserve_bank_isk numeric(36,2) NOT NULL CHECK (reserve_bank_isk BETWEEN 0 AND 9999999999999999999999999999999999.99),
+    cycle_id bigint NOT NULL CHECK (cycle_id >= 0),
+    cycle_started_at bigint NOT NULL CHECK (cycle_started_at >= 0),
+    next_autopay_at bigint NOT NULL CHECK (next_autopay_at > cycle_started_at),
+    dbs_period_id bigint NOT NULL CHECK (dbs_period_id >= 0),
+    dbs_period_started_at bigint NOT NULL CHECK (dbs_period_started_at >= 0),
+    next_dbs_at bigint NOT NULL CHECK (next_dbs_at > dbs_period_started_at),
+    period_bounty_cents numeric(36,0) NOT NULL CHECK (period_bounty_cents BETWEEN 0 AND 999999999999999999999999999999999999),
+    last_activity_at bigint NOT NULL CHECK (last_activity_at >= 0),
+    reserve_pulses_total bigint NOT NULL CHECK (reserve_pulses_total >= 0),
+    reserve_pulses_remaining bigint NOT NULL CHECK (reserve_pulses_remaining BETWEEN 0 AND reserve_pulses_total),
+    reserve_last_pulse_at bigint CHECK (reserve_last_pulse_at >= 0),
+    reserve_active_links bigint NOT NULL CHECK (reserve_active_links >= 0),
+    vault_open boolean NOT NULL,
+    revision bigint NOT NULL CHECK (revision >= 0)
+);
+-- Companion identities are allocated lazily when an existing bank first needs its scene.
+ALTER TABLE game.ess_systems ADD COLUMN IF NOT EXISTS beacon_item_id bigint CHECK (beacon_item_id > 0);
+ALTER TABLE game.ess_systems ADD COLUMN IF NOT EXISTS gate_item_id bigint CHECK (gate_item_id > 0);
+ALTER TABLE game.ess_systems ADD COLUMN IF NOT EXISTS unlocker_char_id bigint REFERENCES game.characters(character_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ess_beacon_item_id_unique ON game.ess_systems(beacon_item_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ess_gate_item_id_unique ON game.ess_systems(gate_item_id);
+
+CREATE TABLE IF NOT EXISTS game.ess_main_bank_contributions (
+    solar_system_id bigint NOT NULL REFERENCES game.ess_systems(solar_system_id),
+    cycle_id bigint NOT NULL CHECK (cycle_id >= 0),
+    character_id bigint NOT NULL REFERENCES game.characters(character_id),
+    amount numeric(36,2) NOT NULL CHECK (amount BETWEEN 0 AND 9999999999999999999999999999999999.99),
+    PRIMARY KEY (solar_system_id, cycle_id, character_id)
+);
+CREATE INDEX IF NOT EXISTS ess_main_bank_contributions_character_idx
+    ON game.ess_main_bank_contributions(character_id);
+
+CREATE TABLE IF NOT EXISTS game.ess_bank_thefts (
+    theft_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY CHECK (theft_id > 0),
+    solar_system_id bigint NOT NULL REFERENCES game.ess_systems(solar_system_id),
+    bank integer NOT NULL CHECK (bank IN (0, 1)),
+    character_id bigint NOT NULL REFERENCES game.characters(character_id),
+    amount numeric(36,2) NOT NULL CHECK (amount > 0 AND amount <= 9999999999999999999999999999999999.99),
+    occurred_at bigint NOT NULL CHECK (occurred_at >= 0)
+);
+CREATE INDEX IF NOT EXISTS ess_bank_thefts_system_bank_time_idx
+    ON game.ess_bank_thefts(solar_system_id, bank, occurred_at DESC, theft_id DESC);
+CREATE INDEX IF NOT EXISTS ess_bank_thefts_character_idx
+    ON game.ess_bank_thefts(character_id);
+
+CREATE TABLE IF NOT EXISTS game.ess_autopay_history (
+    solar_system_id bigint NOT NULL REFERENCES game.ess_systems(solar_system_id),
+    cycle_id bigint NOT NULL CHECK (cycle_id >= 0),
+    character_id bigint NOT NULL REFERENCES game.characters(character_id),
+    gross numeric(36,2) NOT NULL CHECK (gross BETWEEN 0 AND 9999999999999999999999999999999999.99),
+    occurred_at bigint NOT NULL CHECK (occurred_at >= 0),
+    PRIMARY KEY (solar_system_id, cycle_id, character_id)
+);
+CREATE INDEX IF NOT EXISTS ess_autopay_history_character_idx
+    ON game.ess_autopay_history(character_id);
+
+-- Faction warfare membership, organization deadlines and persistent warzone authority.
+CREATE TABLE IF NOT EXISTS game.fw_character_enlistments (
+ character_id bigint PRIMARY KEY REFERENCES game.characters(character_id) ON DELETE CASCADE,
+ direct_faction_id bigint, enlisted_at bigint, cooldown_until bigint NOT NULL DEFAULT 0,
+ CHECK ((direct_faction_id IS NULL) = (enlisted_at IS NULL))
+);
+CREATE TABLE IF NOT EXISTS game.fw_organization_enlistments (
+ owner_id bigint PRIMARY KEY,
+ corporation_id bigint UNIQUE REFERENCES game.corporations(corporation_id) ON DELETE CASCADE,
+ alliance_id bigint UNIQUE REFERENCES game.alliances(alliance_id) ON DELETE CASCADE,
+ faction_id bigint NOT NULL, status bigint NOT NULL CHECK (status IN (0,1,2)),
+ start_date bigint NOT NULL, transition_at bigint,
+ CHECK ((corporation_id IS NOT NULL AND alliance_id IS NULL AND owner_id=corporation_id)
+     OR (alliance_id IS NOT NULL AND corporation_id IS NULL AND owner_id=alliance_id)),
+ CHECK ((status=1) = (transition_at IS NULL))
+);
+CREATE TABLE IF NOT EXISTS game.fw_systems (
+ system_id bigint PRIMARY KEY, occupier_id bigint NOT NULL,
+ vp_score bigint NOT NULL CHECK(vp_score>=0), vp_threshold bigint NOT NULL CHECK(vp_threshold>0),
+ date_taken bigint, system_lp bigint NOT NULL CHECK(system_lp>=0)
+);
+CREATE TABLE IF NOT EXISTS game.fw_character_ranks (
+ character_id bigint NOT NULL REFERENCES game.characters(character_id) ON DELETE CASCADE,
+ faction_id bigint NOT NULL, current_rank bigint NOT NULL CHECK(current_rank BETWEEN 0 AND 9),
+ highest_rank bigint NOT NULL CHECK(highest_rank BETWEEN current_rank AND 9),
+ PRIMARY KEY(character_id,faction_id)
+);
+CREATE TABLE IF NOT EXISTS game.fw_statistics (
+ day bigint NOT NULL, owner_kind bigint NOT NULL CHECK(owner_kind IN (1,2,3)),
+ owner_id bigint NOT NULL, faction_id bigint NOT NULL,
+ kills bigint NOT NULL CHECK(kills>=0), victory_points bigint NOT NULL CHECK(victory_points>=0),
+ PRIMARY KEY(day,owner_kind,owner_id,faction_id)
+);
+-- Immutable ROOT militia identity, including explicitly neutral births.
+CREATE TABLE IF NOT EXISTS game.fw_root_factions (
+ root_item_id bigint PRIMARY KEY REFERENCES game.items(item_id) ON DELETE CASCADE,
+ war_faction_id bigint
+);
+
+-- Authenticated FW site identity and actor checkpoints; terminal rows outlive scene cleanup.
+CREATE TABLE IF NOT EXISTS game.fw_complexes (
+ site_id bigint PRIMARY KEY,
+ system_id bigint NOT NULL REFERENCES game.fw_systems(system_id),
+ dungeon_id bigint NOT NULL,
+ content_version text NOT NULL,
+ owner_id bigint NOT NULL,
+ slot bigint NOT NULL,
+ generation bigint NOT NULL,
+ progress_ms bigint NOT NULL DEFAULT 0,
+ npc_remaining bigint NOT NULL,
+ npc_dead_slots bigint[] NOT NULL DEFAULT '{}',
+ npc_respawn_at bigint,
+ created_at bigint NOT NULL,
+ expires_at bigint NOT NULL,
+ respawn_seconds bigint NOT NULL,
+ touched_at bigint,
+ terminal text CHECK(terminal IN ('captured','defended','withdrawn')),
+ terminal_at bigint,
+ CHECK ((terminal IS NULL) = (terminal_at IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fw_complexes_active_slot ON game.fw_complexes(system_id,slot) WHERE terminal IS NULL;
+CREATE INDEX IF NOT EXISTS fw_complexes_system ON game.fw_complexes(system_id,site_id);
+CREATE INDEX IF NOT EXISTS fw_complexes_latest_slot ON game.fw_complexes(system_id,slot,generation DESC);
+CREATE TABLE IF NOT EXISTS game.fw_hubs (
+ system_id bigint PRIMARY KEY REFERENCES game.fw_systems(system_id),
+ item_id bigint NOT NULL UNIQUE DEFAULT nextval('game.items_item_id_seq')
+);
+ALTER TABLE game.fw_hubs ADD COLUMN IF NOT EXISTS shield_fraction double precision NOT NULL DEFAULT 1;
+ALTER TABLE game.fw_hubs ADD COLUMN IF NOT EXISTS armor_fraction double precision NOT NULL DEFAULT 1;
+ALTER TABLE game.fw_hubs ADD COLUMN IF NOT EXISTS hull_fraction double precision NOT NULL DEFAULT 1;
+ALTER TABLE game.fw_hubs ADD COLUMN IF NOT EXISTS generation bigint NOT NULL DEFAULT 0;
+
+-- Planetary networks. Lock character first, then compare colony revision before writing children.
+CREATE TABLE IF NOT EXISTS game.pi_colonies (
+ owner_id bigint NOT NULL, planet_id bigint NOT NULL, level bigint NOT NULL CHECK(level BETWEEN 0 AND 5),
+ last_sim_time bigint NOT NULL, revision bigint NOT NULL, PRIMARY KEY(owner_id,planet_id)
+);
+CREATE TABLE IF NOT EXISTS game.pi_pins (
+ pin_id bigint PRIMARY KEY CHECK(pin_id>0), owner_id bigint NOT NULL, planet_id bigint NOT NULL,
+ type_id bigint NOT NULL, is_cc boolean NOT NULL, latitude float8 NOT NULL CHECK(latitude BETWEEN 0 AND pi()),
+ longitude float8 NOT NULL CHECK(longitude BETWEEN 0 AND 2*pi()), active boolean NOT NULL,
+ last_run_time bigint, last_launch_time bigint, schematic_id bigint, has_received_inputs boolean NOT NULL,
+ received_inputs_last_cycle boolean NOT NULL,
+ FOREIGN KEY(owner_id,planet_id) REFERENCES game.pi_colonies ON DELETE CASCADE,
+ UNIQUE(owner_id,planet_id,pin_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pi_single_center ON game.pi_pins(owner_id,planet_id) WHERE is_cc;
+CREATE INDEX IF NOT EXISTS pi_public ON game.pi_pins(planet_id,owner_id);
+CREATE TABLE IF NOT EXISTS game.pi_pin_contents (
+ pin_id bigint REFERENCES game.pi_pins ON DELETE CASCADE, type_id bigint NOT NULL,
+ quantity bigint NOT NULL CHECK(quantity>0), PRIMARY KEY(pin_id,type_id)
+);
+CREATE TABLE IF NOT EXISTS game.pi_heads (
+ pin_id bigint REFERENCES game.pi_pins ON DELETE CASCADE, head_id bigint NOT NULL,
+ latitude float8 NOT NULL CHECK(latitude BETWEEN 0 AND pi()), longitude float8 NOT NULL CHECK(longitude BETWEEN 0 AND 2*pi()),
+ PRIMARY KEY(pin_id,head_id)
+);
+CREATE TABLE IF NOT EXISTS game.pi_programs (
+ pin_id bigint PRIMARY KEY REFERENCES game.pi_pins ON DELETE CASCADE, program_id bigint UNIQUE NOT NULL,
+ resource_type_id bigint NOT NULL, cycle_time bigint NOT NULL CHECK(cycle_time>0), qty_per_cycle bigint NOT NULL CHECK(qty_per_cycle>=0),
+ install_time bigint NOT NULL, expiry_time bigint NOT NULL CHECK(expiry_time>install_time), head_radius float8 NOT NULL
+);
+CREATE TABLE IF NOT EXISTS game.pi_links (
+ owner_id bigint NOT NULL, planet_id bigint NOT NULL, endpoint_lo bigint NOT NULL, endpoint_hi bigint NOT NULL,
+ level bigint NOT NULL CHECK(level BETWEEN 0 AND 10), PRIMARY KEY(owner_id,planet_id,endpoint_lo,endpoint_hi),
+ CHECK(endpoint_lo<endpoint_hi), FOREIGN KEY(owner_id,planet_id,endpoint_lo) REFERENCES game.pi_pins(owner_id,planet_id,pin_id) ON DELETE CASCADE,
+ FOREIGN KEY(owner_id,planet_id,endpoint_hi) REFERENCES game.pi_pins(owner_id,planet_id,pin_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS game.pi_routes (
+ route_id bigint PRIMARY KEY CHECK(route_id>0), owner_id bigint NOT NULL, planet_id bigint NOT NULL,
+ path bigint[] NOT NULL CHECK(cardinality(path) BETWEEN 2 AND 7), commodity_type_id bigint NOT NULL,
+ quantity bigint NOT NULL CHECK(quantity>0), FOREIGN KEY(owner_id,planet_id) REFERENCES game.pi_colonies ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS pi_network_routes ON game.pi_routes(owner_id,planet_id);
+-- Neither historical pressure nor orbital cargo belongs to the surface cascade.
+CREATE TABLE IF NOT EXISTS game.pi_depletions (
+ planet_id bigint NOT NULL, resource_type_id bigint NOT NULL, program_id bigint NOT NULL, head_id bigint NOT NULL,
+ latitude float8 NOT NULL, longitude float8 NOT NULL, head_radius float8 NOT NULL, install_time bigint NOT NULL,
+ end_time bigint NOT NULL CHECK(end_time>=install_time), version bigint NOT NULL DEFAULT 1,
+ PRIMARY KEY(planet_id,resource_type_id,program_id,head_id)
+);
+CREATE INDEX IF NOT EXISTS pi_pressure_time ON game.pi_depletions(planet_id,resource_type_id,end_time);
+CREATE TABLE IF NOT EXISTS game.pi_launches (
+ launch_id bigint PRIMARY KEY, item_id bigint UNIQUE NOT NULL, owner_id bigint NOT NULL, planet_id bigint NOT NULL,
+ solar_system_id bigint NOT NULL, launch_time bigint NOT NULL, expires_at bigint NOT NULL CHECK(expires_at>launch_time),
+ x float8 NOT NULL, y float8 NOT NULL, z float8 NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pi_launch_history ON game.pi_launches(owner_id,launch_time);
+CREATE SEQUENCE IF NOT EXISTS game.starbase_versions AS bigint;
+CREATE TABLE IF NOT EXISTS game.starbases (
+    item_id bigint PRIMARY KEY,
+    type_id bigint NOT NULL,
+    system_id bigint NOT NULL,
+    corp_id bigint NOT NULL,
+    moon_id bigint UNIQUE,
+    x double precision NOT NULL,
+    y double precision NOT NULL,
+    z double precision NOT NULL,
+    phase text NOT NULL,
+    started_ms bigint,
+    due_ms bigint,
+    generation bigint NOT NULL,
+    version bigint NOT NULL,
+    settings jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS starbases_by_system ON game.starbases(system_id);
+CREATE INDEX IF NOT EXISTS starbases_by_corporation ON game.starbases(corp_id);
+
+CREATE TABLE IF NOT EXISTS game.planet_orbitals (
+    planet_id bigint PRIMARY KEY,
+    item_id bigint NOT NULL UNIQUE REFERENCES game.items(item_id) ON DELETE CASCADE,
+    kind text NOT NULL CHECK(kind IN ('skyhook', 'customs'))
+);
+INSERT INTO game.planet_orbitals(planet_id,item_id,kind)
+SELECT planet_id,item_id,'skyhook' FROM game.skyhooks h
+WHERE NOT EXISTS (SELECT 1 FROM game.planet_orbitals o WHERE o.planet_id=h.planet_id AND o.item_id=h.item_id AND o.kind='skyhook');
+
+CREATE TABLE IF NOT EXISTS game.customs_offices (
+    item_id bigint PRIMARY KEY REFERENCES game.items(item_id),
+    planet_id bigint NOT NULL, system_id bigint NOT NULL, owner_id bigint NOT NULL,
+    type_id integer NOT NULL, state integer NOT NULL, due bigint,
+    generation bigint NOT NULL DEFAULT 0, updated_at bigint NOT NULL,
+    x double precision NOT NULL, y double precision NOT NULL, z double precision NOT NULL,
+    CHECK ((type_id=3962 AND state IN (-6,-5,-4,-3,-2)) OR (type_id=2233 AND state IN (-4,12)) OR
+           (type_id=4318 AND owner_id=1000148 AND state=-4)),
+    CHECK ((due IS NULL) = (state IN (-4,-2)))
+);
+CREATE INDEX IF NOT EXISTS customs_system ON game.customs_offices(system_id);
+CREATE INDEX IF NOT EXISTS customs_pending ON game.customs_offices(due) WHERE due IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS customs_anchor ON game.customs_offices(planet_id) WHERE state <> -2;
+CREATE TABLE IF NOT EXISTS game.customs_settings (
+    item_id bigint PRIMARY KEY REFERENCES game.customs_offices(item_id) ON DELETE CASCADE,
+    reinforce_hour integer NOT NULL CHECK (reinforce_hour BETWEEN 0 AND 23),
+    rates double precision[] NOT NULL CHECK (cardinality(rates)=7),
+    standing double precision NOT NULL CHECK (standing BETWEEN -10 AND 10),
+    allow_alliance boolean NOT NULL, allow_standings boolean NOT NULL
+);
+-- POS facilities have their own inventory identity even when orphaned.
+CREATE TABLE IF NOT EXISTS game.starbase_facilities (
+    item_id bigint PRIMARY KEY REFERENCES game.items(item_id) ON DELETE CASCADE,
+    tower_id bigint REFERENCES game.starbases(item_id),
+    type_id bigint NOT NULL, system_id bigint NOT NULL, corp_id bigint NOT NULL,
+    x double precision NOT NULL, y double precision NOT NULL, z double precision NOT NULL,
+    phase text NOT NULL CHECK (phase IN ('free','anchoring','anchored','onlining','online','unanchoring')),
+    started_ms bigint, due_ms bigint, generation bigint NOT NULL, version bigint NOT NULL,
+    viewput bigint NOT NULL DEFAULT 0 CHECK (viewput BETWEEN 0 AND 3),
+    viewputtake bigint NOT NULL DEFAULT 0 CHECK (viewputtake BETWEEN 0 AND 3),
+    use_flag bigint NOT NULL DEFAULT 0 CHECK (use_flag BETWEEN 0 AND 3),
+    shield double precision NOT NULL DEFAULT 1 CHECK (shield BETWEEN 0 AND 1),
+    armor double precision NOT NULL DEFAULT 1 CHECK (armor BETWEEN 0 AND 1),
+    hull double precision NOT NULL DEFAULT 1 CHECK (hull BETWEEN 0 AND 1),
+    CHECK ((phase IN ('anchoring','onlining','unanchoring')) = (due_ms IS NOT NULL)),
+    CHECK ((started_ms IS NULL) = (due_ms IS NULL)),
+    CHECK (tower_id IS NOT NULL OR phase IN ('free','anchored','unanchoring'))
+);
+CREATE INDEX IF NOT EXISTS starbase_facilities_parent ON game.starbase_facilities(tower_id,item_id);
+CREATE INDEX IF NOT EXISTS starbase_facilities_system ON game.starbase_facilities(system_id,item_id);
+CREATE INDEX IF NOT EXISTS starbase_facilities_due ON game.starbase_facilities(due_ms) WHERE due_ms IS NOT NULL;
+
+-- Structure profile authority; instance bindings reference the composite owner key.
+CREATE SEQUENCE IF NOT EXISTS game.structure_profiles_profile_id_seq AS bigint
+    MINVALUE 10350000000000 MAXVALUE 10399999999999 START WITH 10350000000000 NO CYCLE;
+CREATE TABLE IF NOT EXISTS game.structure_profiles (
+    profile_id bigint PRIMARY KEY DEFAULT nextval('game.structure_profiles_profile_id_seq'),
+    owner_corp_id bigint NOT NULL REFERENCES game.corporations(corporation_id) ON DELETE RESTRICT,
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 30 AND btrim(name) <> ''),
+    description text NOT NULL DEFAULT '' CHECK (char_length(description) <= 200),
+    is_default boolean NOT NULL DEFAULT false,
+    UNIQUE (owner_corp_id, profile_id)
+);
+ALTER SEQUENCE game.structure_profiles_profile_id_seq OWNED BY game.structure_profiles.profile_id;
+CREATE UNIQUE INDEX IF NOT EXISTS structure_profiles_default_idx
+    ON game.structure_profiles (owner_corp_id) WHERE is_default;
+CREATE TABLE IF NOT EXISTS game.structure_profile_settings (
+    profile_id bigint NOT NULL REFERENCES game.structure_profiles(profile_id) ON DELETE CASCADE,
+    setting_id bigint NOT NULL,
+    group_id bigint NOT NULL CHECK (group_id > 0) REFERENCES game.access_groups(group_id) ON DELETE CASCADE,
+    value numeric,
+    PRIMARY KEY (profile_id, setting_id, group_id),
+    CHECK ((setting_id IN (17, 19, 35, 36) AND value IS NULL) OR
+        (value IS NOT NULL AND value >= 0 AND (
+            (setting_id = 3 AND value <= 50 AND value = round(value, 1)) OR
+            (setting_id = 4 AND value <= 11.5 AND value = round(value, 1)) OR
+            (setting_id BETWEEN 26 AND 33 AND value <= 10 AND value = round(value, 2)) OR
+            (setting_id = 20 AND value <= 1000000000 AND value = trunc(value)) OR
+            (setting_id = 23 AND value <= 100000000 AND value = trunc(value)) OR
+            (setting_id = 34 AND value <= 2000 AND value = trunc(value))
+        )))
+);
+CREATE INDEX IF NOT EXISTS structure_profile_settings_group_idx
+    ON game.structure_profile_settings (group_id, profile_id);
+CREATE TABLE IF NOT EXISTS game.corporation_structure_defaults (
+    corporation_id bigint PRIMARY KEY REFERENCES game.corporations(corporation_id) ON DELETE CASCADE,
+    reinforce_hour bigint NOT NULL DEFAULT 18 CHECK (reinforce_hour BETWEEN 0 AND 23),
+    accept_structures boolean NOT NULL DEFAULT false
+);
+-- Active Upwell installations. Packaging retains the same physical item and coordinates.
+CREATE TABLE IF NOT EXISTS game.structures (
+    structure_id bigint PRIMARY KEY REFERENCES game.items(item_id) ON DELETE RESTRICT,
+    owner_corp_id bigint NOT NULL REFERENCES game.corporations(corporation_id),
+    profile_id bigint NOT NULL,
+    FOREIGN KEY (owner_corp_id, profile_id) REFERENCES game.structure_profiles(owner_corp_id, profile_id) ON DELETE RESTRICT,
+    solar_system_id bigint NOT NULL,
+    deployed_by bigint NOT NULL,
+    created_at bigint NOT NULL,
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+    x double precision NOT NULL, y double precision NOT NULL, z double precision NOT NULL,
+    yaw double precision NOT NULL,
+    description text NOT NULL DEFAULT '' CHECK (char_length(description) <= 1000),
+    reinforce_weekday bigint NOT NULL CHECK (reinforce_weekday BETWEEN 0 AND 6 OR reinforce_weekday = 255),
+    reinforce_hour bigint NOT NULL CHECK (reinforce_hour BETWEEN 0 AND 23),
+    state bigint NOT NULL CHECK (state IN (115, 2, 102, 110)),
+    upkeep_state bigint NOT NULL DEFAULT 2 CHECK (upkeep_state IN (1, 2, 3)),
+    phase_generation bigint NOT NULL DEFAULT 1 CHECK (phase_generation > 0),
+    unanchor_generation bigint NOT NULL DEFAULT 0 CHECK (unanchor_generation >= 0),
+    timer_start bigint, timer_end bigint, unanchor_at bigint, fuel_expires_at bigint,
+    core_item_id bigint UNIQUE REFERENCES game.items(item_id) ON DELETE RESTRICT,
+    CHECK (core_item_id <> structure_id),
+    CHECK ((timer_start IS NULL) = (timer_end IS NULL) AND (timer_end IS NULL OR timer_end > timer_start)),
+    CHECK (state NOT IN (115, 2) OR (timer_end IS NOT NULL AND core_item_id IS NULL)),
+    CHECK (state <> 102 OR core_item_id IS NOT NULL OR timer_end IS NULL),
+    CHECK (state <> 110 OR core_item_id IS NOT NULL),
+    CHECK (unanchor_at IS NULL OR state IN (102, 110))
+);
+CREATE INDEX IF NOT EXISTS structures_owner_idx ON game.structures(owner_corp_id, profile_id);
+CREATE INDEX IF NOT EXISTS structures_profile_idx ON game.structures(profile_id);
+CREATE INDEX IF NOT EXISTS structures_system_idx ON game.structures(solar_system_id);

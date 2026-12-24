@@ -18,6 +18,9 @@
 //! completion and queued projection eligibility without altering damage.
 //! Faction-police brains use the owning pursuit's ship-generation fence for
 //! acquisition and queued effects; the last lost target retires their cohort.
+//! Registered militia defenders additionally require their site's exact hostile
+//! empire at acquisition, maintenance, lock completion and queued effects;
+//! unregistered NPCs retain their existing owner/aggressor rules.
 pub(super) mod worker;
 mod sleep;
 mod spool;
@@ -57,6 +60,9 @@ pub struct NpcConfig {
 
 pub struct NpcBrain {
     pub owner: Option<i64>,
+    /// Frozen at birth, carried with the brain through same-process sleep.
+    /// Historical restored bodies without provenance remain unknown.
+    pub(crate) fact_origin: Option<infinity_service::facts::FactOrigin>,
     /// Ship, pilot, lock completion in Unix milliseconds.
     pub target: Option<(i64, i64, i64)>,
     pub announced: bool,
@@ -85,7 +91,7 @@ struct NpcModule {
 }
 impl NpcBrain {
     pub fn new(owner: Option<i64>, config: NpcConfig, effects: NpcEffects) -> Self {
-        Self { owner, config, effects, target: None, announced: false,
+        Self { owner, config, effects, fact_origin: None, target: None, announced: false,
             next_shot_ms: 0, next_repair_ms: 0, next_think_ms: 0,
             max_target_range: None, aggressors: HashSet::new(), modules: Vec::new(), target_generation: next_npc_target_generation(),
             turret_spool: Default::default(), beam: None }
@@ -296,6 +302,7 @@ impl System {
         let current = brain.target.and_then(|(ship, _, _)| self.ball(ship))
             .filter(|b| !self.npc_target_ignored(b.id) && targeting::target_visible(b) && b.signature_radius.is_some()
                 && crate::services::crimewatch::police::target_allowed(self, id, b.id)
+                && self.facwar_npc_target_allowed(id, b.id) != Some(false)
                 && len(sub(b.position_at(self.ms), pos)) < brain.config.aggro_range * infinity_config::game().combat.npc_target_loss_range_factor
                 && brain.max_target_range.is_none_or(|range| len(sub(b.position_at(self.ms), pos)) <= range));
         let victim_id = current.map(|b| b.id);
@@ -314,6 +321,7 @@ impl System {
                 .chain(self.drones().filter_map(|d| self.ball(d.id()).map(|b| (b, d.owner()))))
                 .filter(|(b, pilot)| !self.npc_target_ignored(b.id)
                     && crate::services::crimewatch::police::target_allowed(self, id, b.id)
+                    && self.facwar_npc_target_allowed(id, b.id) != Some(false)
                     && (brain.owner == Some(HOSTILE_TO_ALL) || brain.owner == Some(*pilot) || brain.aggressors.contains(pilot))
                     && targeting::target_visible(b) && b.signature_radius.is_some())
                 .map(|(b, pilot)| (b, pilot, len(sub(b.position_at(self.ms), pos))))
@@ -352,6 +360,7 @@ impl System {
         !crate::services::combat::jamming::is_jammed(id, self.now_ms())
             && !self.npc_target_ignored(target)
             && crate::services::crimewatch::police::target_allowed(self, id, target)
+            && self.facwar_npc_target_allowed(id, target) != Some(false)
             && brain.target_generation == generation && brain.announced
             && brain.target.is_some_and(|(ship, _, _)| ship == target)
             && self.ball(id).zip(self.ball(target)).is_some_and(|(me, victim)|
@@ -384,6 +393,7 @@ impl System {
         let valid = current && !crate::services::combat::jamming::is_jammed(id, self.now_ms())
             && !self.npc_target_ignored(ship)
             && crate::services::crimewatch::police::target_allowed(self, id, ship)
+            && self.facwar_npc_target_allowed(id, ship) != Some(false)
             && self.ball(id).zip(self.ball(ship)).is_some_and(|(me, victim)|
                 (victim.char_id == Some(pilot) || self.drone(ship).is_some_and(|d| d.owner() == pilot))
                 && targeting::target_visible(victim) && victim.signature_radius.is_some()

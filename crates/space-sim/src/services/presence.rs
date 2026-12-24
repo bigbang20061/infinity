@@ -16,6 +16,8 @@
 //! entry acquires it only after the separate fitting reconciliation has completed.
 //! Ordinary Abyss residents detach only their transport on departure; reconnect
 //! returns the retained hull before any cold fitting reconciliation or cloak.
+//! Ordinary disconnected hulls likewise return before cold reconciliation; their
+//! actor-owned grace timer invokes the same condition/fact/bounty primitives.
 
 use std::sync::{Arc, Mutex, Weak};
 
@@ -156,6 +158,9 @@ pub(crate) async fn prepare_for_entry(
     if station.is_none() && super::abyssal::presence::retained(world, char_id, ship, selected.solar_system_id).await {
         return Ok(Prepared { ship_id: ship, cloak_until: None });
     }
+    if station.is_none() && crate::space::disconnect_warp::reclaim(world, char_id, ship, selected.solar_system_id).await? {
+        return Ok(Prepared { ship_id: ship, cloak_until: None });
+    }
     let has_skills = skills::selection::has_skills(db, char_id).await.map_err(db_err)?;
     if !has_skills {
         infinity_social::skills::starting::grant_starting_skills(db, sde, char_id, race).await?;
@@ -170,6 +175,12 @@ pub(crate) async fn prepare_for_entry(
         publish_selected_ship(db, world, sde, char_id, ship, selected, token).await?
     } else { None };
     Ok(Prepared { ship_id: ship, cloak_until })
+}
+
+/// Queue committed character affiliation before its transaction fence releases.
+/// This also reaches resident assets when the owner has no online session.
+pub(crate) fn publish_character_faction(world: &World, character: i64, faction: Option<i64>) {
+    world.publish_war_faction(character, faction, false);
 }
 
 pub(crate) fn online(identity: &Identity, world: &World, chat: &Hub, notify_tx: NotifyTx, previous: Option<&OnlineSession>, current: OnlineSession) {
@@ -234,6 +245,20 @@ pub(crate) fn offline_generation(identity: &Identity, world: &World, chat: &Hub,
     }
     true
 }
+
+/// Release transport activity, preserving incoming tackle and live hull state.
+pub(crate) async fn detach_retained(identity: &Identity, session: i64, client: i64,
+    world: &World, chat: &Hub) -> Result<(), CallError> {
+    world.unobserve(client);
+    if offline_generation(identity, world, chat, Some(session)) {
+        super::combat::reset_pilot(world, identity.char_id, None);
+        super::drones::settings::logged_off(identity.char_id);
+        super::online_status::presence_changed(world.db(), world, identity.char_id, false).await;
+        super::trade::on_leave(identity, world.db(), world, world.sde()).await?;
+    }
+    Ok(())
+}
+
 
 type LogoutResult = Result<(), String>;
 type ConditionRows = [Option<(f64, i64)>; 3];
@@ -736,3 +761,6 @@ mod tests;
 #[cfg(all(test, feature = "tests-social"))]
 #[path = "presence/tests/logout.rs"]
 mod logout_tests;
+
+#[cfg(all(test, feature = "tests-social", feature = "tests-effects"))]
+mod disconnect_tests;

@@ -420,8 +420,8 @@ async fn destiny_publication_groups_stamps_stably_and_preserves_other_payloads()
     fixture.db.assert_publication_fixture_unused();
 }
 
-/// `leave_space` severs the old system's destiny stream and drops queued
-/// DoDestinyUpdate packets while keeping other notifications.
+/// `leave_space` severs the old system's ordered scene stream and drops queued
+/// Destiny and drone packets while keeping non-scene notifications.
 #[tokio::test]
 async fn leave_space_isolates_old_destiny_flow() {
     let fixture = PublicationFixture::new().await;
@@ -434,13 +434,24 @@ async fn leave_space_isolates_old_destiny_flow() {
     client.notify("OnDockingAccepted", vec![Value::Int(1)]);
     client.queue_scene_delivery(crate::space::SceneDelivery::Destiny(crate::space::destiny_batch::DestinyBatch::new(vec![Value::Int(1)])), false);
     client.queue_scene_delivery(crate::space::SceneDelivery::Notify { event: "OnFleetStateChange", args: vec![] }, false);
+    let state = crate::services::effects::notify::drone_state(3, Some(1), Some(2), 0, 1, Some(1), None);
+    let activity = crate::services::effects::notify::drone_activity(3, None, None);
+    client.queue_scene_delivery(crate::space::SceneDelivery::Notify { event: "OnDroneStateChange", args: state.clone() }, false);
+    old_tx.send(crate::space::SceneDelivery::Notify { event: "OnDroneActivityChange", args: activity.clone() }).unwrap();
     client.leave_space();
     assert!(old_tx.send(crate::space::SceneDelivery::Destiny(crate::space::destiny_batch::DestinyBatch::new(vec![]))).is_err());
+    assert!(old_tx.send(crate::space::SceneDelivery::Notify { event: "OnDroneStateChange", args: state.clone() }).is_err());
+    assert!(old_tx.send(crate::space::SceneDelivery::Notify { event: "OnDroneActivityChange", args: activity }).is_err());
     assert_eq!(destiny(&client), 0);
     assert_eq!(client.outbox.len(), 1);
     client.destiny_tx.send(crate::space::SceneDelivery::Destiny(crate::space::destiny_batch::DestinyBatch::new(vec![Value::Int(2)]))).unwrap();
     let crate::space::SceneDelivery::Destiny(events) = client.destiny_rx.try_recv().unwrap() else { panic!("destiny batch") };
     assert_eq!(events.events(), &[Value::Int(2)]);
+    client.destiny_tx.send(crate::space::SceneDelivery::Notify { event: "OnDroneStateChange", args: state.clone() }).unwrap();
+    let crate::space::SceneDelivery::Notify { event, args } = client.destiny_rx.try_recv().unwrap() else { panic!("drone state") };
+    assert_eq!(event, "OnDroneStateChange");
+    assert_eq!(args, state);
+    assert!(client.destiny_rx.try_recv().is_err());
 
     fixture.db.assert_publication_fixture_unused();
 }

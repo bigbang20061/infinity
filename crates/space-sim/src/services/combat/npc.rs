@@ -9,6 +9,8 @@
 //! failures remove only the captured, still-unclaimed body, never a replacement.
 //! Pending defensive NPC births share this spawn core but are protected in
 //! their initial Add turn until the owning lifecycle transaction commits.
+//! Birth provenance is frozen in the brain before actor admission. A restored
+//! identity without stored provenance stays unknown rather than becoming natural.
 use infinity_core::time::{ms_to_seconds};
 use super::*;
 use crate::services::effects::weapons::{turret_shot, TurretSpool};
@@ -28,26 +30,31 @@ const NPC_REPAIR_CYCLE_FLOOR_MS: f64 = 5_000.0;
 
 /// Create the SDE-derived NPC ball and attach its existing combat brain.
 pub(crate) async fn spawn(db: &Db, world: &Arc<World>, system: i64, data: &TypeData, corp: i64, pos: V3, tick: i64, owner: Option<i64>) -> Result<i64, CallError> {
-    spawn_inner(db,world,system,data,corp,pos,tick,owner,false,None).await
+    spawn_inner(db,world,system,data,corp,pos,tick,owner,false,None,Some(infinity_service::facts::FactOrigin::Natural)).await
+}
+/// Administrative births use the same producer but never acquire natural credit.
+pub(crate) async fn spawn_gm(db: &Db, world: &Arc<World>, system: i64, data: &TypeData, corp: i64, pos: V3, tick: i64) -> Result<i64, CallError> {
+    spawn_inner(db, world, system, data, corp, pos, tick, Some(crate::space::HOSTILE_TO_ALL),
+        false, None, Some(infinity_service::facts::FactOrigin::Gm)).await
 }
 /// A passive defensive body is protected in its initial Add actor turn until
 /// the owning structure commits that its real response group was produced.
 pub(crate) async fn spawn_pending(db:&Db,world:&Arc<World>,system:i64,data:&TypeData,corp:i64,pos:V3,tick:i64)->Result<i64,CallError> {
-    spawn_inner(db,world,system,data,corp,pos,tick,None,true,None).await
+    spawn_inner(db,world,system,data,corp,pos,tick,None,true,None,Some(infinity_service::facts::FactOrigin::Natural)).await
 }
 /// Restore a durable encounter identity through the same ball and brain producer.
 pub(crate) async fn restore(db: &Db, world: &Arc<World>, system: i64, data: &TypeData,
-    corp: i64, id: i64, pos: V3, health: [f64; 3]) -> Result<i64, CallError> {
+    corp: i64, id: i64, pos: V3, health: [f64; 3], origin: Option<infinity_service::facts::FactOrigin>) -> Result<i64, CallError> {
     spawn_inner(db, world, system, data, corp, pos, infinity_core::time::now_ms(),
-        Some(crate::space::HOSTILE_TO_ALL), false, Some((id, health))).await
+        Some(crate::space::HOSTILE_TO_ALL), false, Some((id, health)), origin).await
 }
-async fn spawn_inner(db:&Db,world:&Arc<World>,system:i64,data:&TypeData,corp:i64,pos:V3,tick:i64,owner:Option<i64>,pending:bool,restored:Option<(i64,[f64;3])>)->Result<i64,CallError> {
+async fn spawn_inner(db:&Db,world:&Arc<World>,system:i64,data:&TypeData,corp:i64,pos:V3,tick:i64,owner:Option<i64>,pending:bool,restored:Option<(i64,[f64;3])>, origin: Option<infinity_service::facts::FactOrigin>)->Result<i64,CallError> {
     let (id, health) = restored.unwrap_or_else(|| (crate::services::missions::NEXT_NPC_ID.fetch_add(1, Ordering::Relaxed), [1.0; 3]));
     let ball = body(data, corp, id, pos, health, tick);
     let id = ball.id;
     if pending {world.add_pending_den_guard(system,ball).await.map_err(CallError::Internal)?;}
     else {world.add_npc_ship(system,ball).await.map_err(CallError::Internal)?;}
-    if let Err(error)=spawn_npc(db.clone(),world.clone(),system,id,data.type_id,owner).await {
+    if let Err(error)=spawn_npc(db.clone(),world.clone(),system,id,data.type_id,owner,origin).await {
         if pending {world.with(system,move |s| {s.discard_den_patrol_guard(id);s.remove_ball(id);}).await;}
         return Err(error);
     }
@@ -391,6 +398,36 @@ fn install_prepared(s: &mut System, id: i64, type_id: i32, sde: Arc<infinity_sde
     Ok(())
 }
 
+/// Static body and confirmed NPC owner inputs prepared once at scene admission.
+/// Repeated births reuse the NPC corporation's inputs, never a dead entity's law.
+pub(crate) struct SpawnTemplate {
+    sde: Arc<infinity_sde::Sde>,
+    type_id: i32,
+    law: crate::space::combat::law::LawInputs,
+}
+
+
+impl SpawnTemplate {
+    pub(crate) async fn prepare(world: &World, type_id: i32, corporation: i64) -> Result<Self, CallError> {
+        let sde = world.sde().clone();
+        let law = crate::services::crimewatch::law::cold_inputs(world, &sde, corporation, type_id).await?;
+        Ok(Self { sde, type_id, law })
+    }
+
+
+    pub(crate) fn spawn(&self, actor: &mut System, db: Db, weak: std::sync::Weak<World>,
+        world: &World, corporation: i64, position: V3) -> Result<i64, CallError> {
+        let id = crate::services::missions::NEXT_NPC_ID.fetch_add(1, Ordering::Relaxed);
+        let data = self.sde.types.get(self.type_id).ok_or_else(|| CallError::Internal(anyhow::anyhow!("NPC template type disappeared")))?;
+        let ball = body(data, corporation, id, position, [1.0; 3], actor.now_ms());
+        let mut brain = super::prepare_npc_brain(db, world, weak, actor.system_id(), id, self.type_id, Some(crate::space::HOSTILE_TO_ALL));
+        brain.fact_origin = Some(infinity_service::facts::FactOrigin::Natural);
+        actor.install_cold_npc_ball(ball).map_err(CallError::Internal)?;
+        if let Err(error) = install_prepared(actor, id, self.type_id, self.sde.clone(), brain, self.law.clone()) { actor.remove_ball(id); return Err(error); }
+        Ok(id)
+    }
+}
+
 pub(crate) struct PreparedCold {
     ball: Ball,
     brain: NpcBrain,
@@ -401,12 +438,13 @@ pub(crate) struct PreparedCold {
 /// Prepare under the caller's existing cold law guard; never loads an actor.
 pub(crate) async fn prepare_cold(db: &Db, world: &World, weak: std::sync::Weak<World>,
     _law: &crate::services::crimewatch::law::LawCold, system: i64, corp: i64,
-    member: &infinity_storage::dao::dungeon_instances::Member) -> Result<PreparedCold, CallError> {
+    member: &infinity_storage::dao::dungeon_instances::Member, origin: Option<infinity_service::facts::FactOrigin>) -> Result<PreparedCold, CallError> {
     let sde = world.sde().clone();
     let data = sde.types.get(member.type_id).ok_or_else(|| CallError::Internal(anyhow::anyhow!("stored activity NPC type")))?;
     let ball = body(data, corp, member.npc_id, member.pos, member.health, infinity_core::time::now_ms());
-    let brain = super::prepare_npc_brain(db.clone(), world, weak, system, member.npc_id,
+    let mut brain = super::prepare_npc_brain(db.clone(), world, weak, system, member.npc_id,
         member.type_id, Some(crate::space::HOSTILE_TO_ALL));
+    brain.fact_origin = origin;
     let law = crate::services::crimewatch::law::cold_inputs(world, &sde, corp, member.type_id).await?;
     Ok(PreparedCold { ball, brain, sde, law })
 }

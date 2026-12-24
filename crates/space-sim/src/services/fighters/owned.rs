@@ -63,7 +63,7 @@ enum Input {
         moved: i64,
     },
     Launch { root: infinity_storage::dao::items::fighters::LockedItem, system: i64, admitted: Arc<Vec<i64>>, tasks: Arc<Vec<OwnedTask>>, position: [f64; 3] },
-    Completion { task: OwnedTask, system: Option<i64>, prepared: Option<crate::space::fighters::InstallSlot>, control: Option<crate::space::fighters::ControlIntent>, affiliation: Option<(i64, i64)>, snapshot: Option<([f64; 3], Vec<crate::services::effects::projection::Projection>, Vec<crate::services::effects::projection::Projection>, Vec<infinity_dogma::runtime::RuntimeModifierSource>)>, gate: Option<tokio::sync::OwnedMutexGuard<()>>, returning: Option<ReturnCapture>, refuel: Option<super::returning::RefuelWritten> },
+    Completion { task: OwnedTask, system: Option<i64>, prepared: Option<crate::space::fighters::InstallSlot>, control: Option<crate::space::fighters::ControlIntent>, affiliation: Option<(i64, i64)>, snapshot: Option<lifecycle::LaunchSnapshot>, gate: Option<tokio::sync::OwnedMutexGuard<()>>, returning: Option<ReturnCapture>, refuel: Option<super::returning::RefuelWritten> },
     /// The one non-clone physical claim and its retained write guards. The
     /// claim is created inside the actor turn and moves to the seal exactly once.
     Start {
@@ -152,7 +152,7 @@ impl Live {
             _ => false,
         }
     }
-    pub(super) fn retain_snapshot(&self, snapshot: ([f64; 3], Vec<crate::services::effects::projection::Projection>, Vec<crate::services::effects::projection::Projection>, Vec<infinity_dogma::runtime::RuntimeModifierSource>)) -> bool {
+    pub(super) fn retain_snapshot(&self, snapshot: lifecycle::LaunchSnapshot) -> bool {
         match infinity_core::poison::lock_or_exit(self.input.lock()).as_mut() {
             Some(Input::Completion { snapshot: slot, .. }) => { *slot = Some(snapshot); true }
             _ => false,
@@ -166,7 +166,7 @@ impl Live {
     }
     pub(super) fn retain_affiliation(&self, affiliation: (i64, i64)) -> bool { match infinity_core::poison::lock_or_exit(self.input.lock()).as_mut() { Some(Input::Completion { affiliation: slot, .. }) => { *slot = Some(affiliation); true } _ => false } }
     pub(super) fn affiliation(&self) -> Option<(i64, i64)> { match infinity_core::poison::lock_or_exit(self.input.lock()).as_ref() { Some(Input::Completion { affiliation, .. }) => *affiliation, _ => None } }
-    pub(super) fn take_snapshot(&self) -> Option<(i64, ([f64; 3], Vec<crate::services::effects::projection::Projection>, Vec<crate::services::effects::projection::Projection>, Vec<infinity_dogma::runtime::RuntimeModifierSource>))> {
+    pub(super) fn take_snapshot(&self) -> Option<(i64, lifecycle::LaunchSnapshot)> {
         let mut input = infinity_core::poison::lock_or_exit(self.input.lock());
         let Some(Input::Completion { system: Some(system), snapshot, gate: Some(_), .. }) = input.as_mut() else { return None; };
         let system = *system;

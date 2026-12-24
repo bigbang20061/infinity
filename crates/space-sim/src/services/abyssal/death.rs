@@ -42,6 +42,8 @@ pub(crate) async fn accepted_in<E:Send>(ex:&(impl Executor+?Sized),outbox:&mut O
     let room=rooms::list(ex,object.run_id).await.map_err(db_err)?.into_iter().find(|room|room.room==object.room)
         .ok_or_else(||super::refusal(super::INVALID))?;
     let container=creation::positioned(ex,TYPE_CARGO_CONTAINER,run.owner_id,room.system_id,loot_plan.position).await.map_err(db_err)?;
+    let faction=infinity_social::facwar::membership::resolve_in(ex,run.owner_id).await?.faction_id;
+    infinity_storage::dao::items::facwar::capture(ex,container,faction).await.map_err(db_err)?;
     let count=loot_plan.loot.iter().filter(|loot|loot.blueprint.is_none()).count() as i64;
     let mut ids=npc_loot::reserve_ids(ex,count).await.map_err(db_err)?.into_iter();
     for loot in &loot_plan.loot {

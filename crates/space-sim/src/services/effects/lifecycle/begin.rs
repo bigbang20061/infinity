@@ -1,6 +1,7 @@
 //! Deferred module cycle admission, resource consumption and start.
 //! Uses the same dogma and actor-owned activation state as the lifecycle;
 //! cycles are transient and are not resumed after restart.
+//! Phenomena pay their fuel in the pulse actor turn, after the final field check.
 use super::*;
 use crate::services::effects::fx::weapon_fx;
 use crate::services::effects::{aoe, capacitor, ecm, entosis, fuel, heat};
@@ -148,6 +149,7 @@ async fn begin_cycle(mut cycle: Cycle) -> Option<(Ctx, Cycle, Option<i64>)> {
     let master = cycle.modules[0].id;
     let mut public = None;
     let mut check_target = false;
+    let restricted = field_restricted(&cycle.effect);
     let result = async {
         let resource_kind = charge_kind(cycle.effect.id, cycle.effect.kind);
         if charge_sensitive(resource_kind) && cycle.modules.iter().any(|m| state().reloading.get(&m.id).is_some_and(|until| *until > filetime_now())) {
@@ -199,8 +201,8 @@ async fn begin_cycle(mut cycle: Cycle) -> Option<(Ctx, Cycle, Option<i64>)> {
                 super::super::active_cycle::mode_source_current(s, ship, character, membership, &module, effect, &generation))).await.unwrap_or(false);
             if !current { return Err("source lost"); }
         }
-        if matches!(cycle.effect.kind, EffectKind::CommandBurst { family: super::super::command_burst::CommandBurstFamily::Phenomena })
-            && !cycle_subject_valid(&cycle).await {
+        let phenomena = matches!(cycle.effect.kind, EffectKind::CommandBurst { family: super::super::command_burst::CommandBurstFamily::Phenomena });
+        if phenomena && !cycle_subject_valid(&cycle).await {
             return Err("source lost");
         }
         if super::super::cyno::effect(cycle.effect.id) {
@@ -246,6 +248,7 @@ async fn begin_cycle(mut cycle: Cycle) -> Option<(Ctx, Cycle, Option<i64>)> {
         let (ship, character, target, generation) = (cx.ship_id, cx.char_id, cycle.target, cycle.stop.clone());
         let valid = cx.world.with(cx.system_id, move |s| {
             !generation.load(Ordering::Relaxed)
+                && !(restricted && field_blocks(s, ship, target))
                 && s.ball(ship).is_some_and(|ball| ball.char_id == Some(character))
                 && target.is_none_or(|id| s.contains(id))
                 && state().active.get(&master).is_some_and(|active| Arc::ptr_eq(&active.stop, &generation))
@@ -270,8 +273,17 @@ async fn begin_cycle(mut cycle: Cycle) -> Option<(Ctx, Cycle, Option<i64>)> {
                 return Err("fuel unavailable");
             }
         };
-        match fuel::consume_cycle(&cx, requirements, cycle.source_membership).await {
-            Ok(requirements) => cycle.inputs.fuel = Ok(requirements),
+        let pulse = if phenomena {
+            cycle.inputs.fuel = Ok(requirements);
+            on_cycle_start(&cx, &mut cycle, charged).await.map(Some)
+        } else {
+            fuel::consume_cycle(&cx, requirements, cycle.source_membership).await.map(|paid| {
+                cycle.inputs.fuel = Ok(paid);
+                None
+            })
+        };
+        let pulse = match pulse {
+            Ok(outcome) => outcome,
             Err(error) => {
                 if let Err(refund) = refund_refused_charge(&cx, need).await {
                     warn!(target: "infinity_server::services::effects::lifecycle::begin", "module {master} capacitor refund failed: {}", match refund { CallError::Internal(e) => format!("{e:#}"), CallError::User { msg, .. } => msg });
@@ -282,7 +294,7 @@ async fn begin_cycle(mut cycle: Cycle) -> Option<(Ctx, Cycle, Option<i64>)> {
                 }
                 return Err("fuel unavailable");
             }
-        }
+        };
         if cycle.effect.kind == EffectKind::SuperWeapon {
             cycle.target = None;
         }
@@ -314,7 +326,9 @@ async fn begin_cycle(mut cycle: Cycle) -> Option<(Ctx, Cycle, Option<i64>)> {
                 return Err("activation burn refused");
             }
         }
-        let start_result = if let Some(proof) = entosis_proof {
+        let start_result = if let Some(outcome) = pulse {
+            Ok(outcome)
+        } else if let Some(proof) = entosis_proof {
             if let Some(start) = entosis::begin(&cx, proof, cycle.duration_ms).await {
                 cycle.nominal_start = start;
                 if cycle.cycles == 0 {
@@ -331,7 +345,8 @@ async fn begin_cycle(mut cycle: Cycle) -> Option<(Ctx, Cycle, Option<i64>)> {
                     CycleOutcome::Ended { reason, outcome } => { public = Some(outcome); reason }
                     CycleOutcome::Continue => unreachable!(),
                 };
-                if ((charge_sensitive(resource_kind) && matches!(reason, "out of charges" | "source lost or in warp")
+                if (((charge_sensitive(resource_kind) || matches!(cycle.effect.kind, EffectKind::CommandBurst { .. }))
+                    && matches!(reason, "out of charges" | "source lost or in warp")
                     || matches!(cycle.effect.kind, EffectKind::RemoteRepair { .. } | EffectKind::CapTransfer | EffectKind::Neutralizer | EffectKind::Nosferatu) && reason == "target lost")
                     || super::super::active_cycle::ship_mode(cycle.effect.id) && reason == "source lost") && need > 0.0 {
                     if let Err(error) = refund_refused_charge(&cx, need).await {
@@ -354,6 +369,7 @@ async fn begin_cycle(mut cycle: Cycle) -> Option<(Ctx, Cycle, Option<i64>)> {
         // whose shot actually fired publish their ramp readout in the same
         // turn. Only `spool_applied` carriers reach it.
         match cx.world.with(cx.system_id, move |s| {
+            if restricted && field_blocks(s, cycle.cx.ship_id, cycle.target) { return (None, cycle); }
             let (mode, bounded) = (super::super::active_cycle::ship_mode(cycle.effect.id),
                 super::super::active_cycle::duration_bounded(cycle.effect.id));
             let deadline = if super::super::active_cycle::tracked(cycle.cx.world.sde(), cycle.modules[0].type_id, cycle.effect.id) {

@@ -297,6 +297,7 @@ fn character(at: i64, expiry: Option<i64>) -> crate::services::fit::character::C
         clone_state: Default::default(),
         at, attributes: Some(vec![(1, 1.0)]), trained: vec![Skill { type_id: 7, level: 5, skill_points: 8000 }],
         installations: vec![],
+        adaption: Default::default(),
         brain: booster.into_iter().chain([BrainInput { overrides: vec![], item: BrainItem { item_id: 6, type_id: 4,
             flag_id: FLAG_IMPLANT, slot: None, activated_at: None, expires_at: None, effect_ids: None } }]).collect(),
     }

@@ -47,7 +47,7 @@ pub(super) async fn destroy_in<X: Send>(
             snapshot.loot_rights.corporation.unwrap_or(snapshot.corp_id), ship, kind, &report, &snapshot.source, snapshot.lethal_at, &snapshot.contributions).await?;
         let debris = crate::services::ship::loss::manifest::create_debris(ex, sde, ship, kind, snapshot.owner_id,
             system, snapshot.position, snapshot.lethal_at, kill_id, &snapshot.loot_rights,
-            definitions.debris_lifetime_seconds()).await?;
+            definitions.debris_lifetime_seconds(), snapshot.victim_context.faction_id).await?;
         manifest.settle_fighters(ex, snapshot.lethal_at).await?;
         infinity_storage::dao::items::ship::delete_lost(ex, ship, &manifest.retained()).await.map_err(db_err)?;
         if let Some(debris) = debris { manifest.move_drops(ex, sde, debris.root).await?; }

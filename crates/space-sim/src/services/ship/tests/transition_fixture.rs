@@ -2,7 +2,7 @@
 use super::*;
 
 /// Surface clearance used for shared station-approach placement.
-pub(in crate::services) const APPROACH_CLEARANCE: f64 = 100.0;
+pub(crate) const APPROACH_CLEARANCE: f64 = 100.0;
 
 pub(in crate::services) fn approach_candidates(position: infinity_core::vector::V3, offset: f64) -> impl Iterator<Item = infinity_core::vector::V3> {
     [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]]
@@ -28,7 +28,7 @@ pub(in crate::services) async fn place_stopped(world: &std::sync::Arc<space::Wor
 
 /// Stop `ship` at a collision-clear point `clearance` metres of surface gap from
 /// `station`; acknowledged queued placement, then assert the sampled geometry.
-pub(in crate::services) async fn approach_station(world: &std::sync::Arc<space::World>, system: i64, station: i64, ship: i64, clearance: f64) {
+pub(crate) async fn approach_station(world: &std::sync::Arc<space::World>, system: i64, station: i64, ship: i64, clearance: f64) {
     let point = world.with(system, move |s| {
         let position = s.ball(station).expect("station ball").position_at(s.now_ms());
         let radius = f64::from(s.ball(ship).expect("ship ball").radius);

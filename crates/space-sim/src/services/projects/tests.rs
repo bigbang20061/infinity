@@ -13,6 +13,7 @@ mod producers;
 mod source_capture;
 mod race;
 mod governance;
+mod warfare;
 pub(crate) use scheduling::after_lethal_capture;
 pub(super) use scheduling::after_terminal_prepare;
 

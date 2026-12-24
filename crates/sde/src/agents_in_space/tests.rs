@@ -15,7 +15,7 @@ fn fixture() -> (Types, Map) {
     }], vec![], vec![]);
     let map = Map::from_rows(vec![SolarSystem {
         solar_system_id: 1, name: None, constellation_id: None, region_id: None,
-        faction_id: None, security: None, x: None, y: None, z: None,
+        faction_id: None, security: None, disabled: Some(false), x: None, y: None, z: None,
     }], vec![], vec![], vec![], vec![], vec![], vec![], vec![]).unwrap();
     (types, map)
 }

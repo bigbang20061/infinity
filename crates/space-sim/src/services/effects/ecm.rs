@@ -7,6 +7,8 @@
 //! The existing TargetingAttemptCancelled lock error is the server's choice:
 //! the client supplies no ECM-specific lock error. Attempts are revalidated
 //! in the system actor before a jam is applied.
+//! Targeted successful rolls reserve a combat action before installing the jam;
+//! failed rolls produce no success, while ordinary offense semantics are unchanged.
 use std::future::Future;
 use std::sync::{Arc, atomic::Ordering};
 use super::{EffectKind, lifecycle::{Cycle, CycleOutcome, Module}, parameters::{EcmInputs, MasterPacket, SourceInputs}, range::range_multiplier, registry::{Effect, EffectAttribute, EffectFlag}};
@@ -113,6 +115,7 @@ pub(super) fn burst_selection(s: &System, source: i64, inputs: &EcmInputs) -> Ve
     if a.mode == MODE_WARP || !inputs.ranges.optimal.is_finite() || inputs.ranges.optimal <= 0.0 { return Vec::new(); }
     let sde = s.sde();
     let mut selected: Vec<_> = s.balls().filter(|b| b.id != source && sde.is_some_and(|sde| eligible(sde, b))
+        && !s.force_field_protected(b.id)
         && (dist(a.pos, b.position_at(s.now_ms())) - f64::from(a.radius) - f64::from(b.radius)).max(0.0) <= inputs.ranges.optimal)
         .filter_map(|b| s.sampled_ball(b.id).map(|ball| (ball.id, ball.char_id, s.combat_membership_generation(ball.id), false))).collect();
     selected.sort_unstable_by_key(|entry| entry.0);
@@ -121,6 +124,7 @@ pub(super) fn burst_selection(s: &System, source: i64, inputs: &EcmInputs) -> Ve
 
 fn current_attempt(s: &System, sde: &Sde, src: &Source, victim: &Ball, revision: Option<u64>, owner_revision: Option<(i64, u64)>, player: &Option<(i64, Arc<std::sync::atomic::AtomicBool>)>, guard: Option<SourceGuard>) -> Option<(Ball, Ball, f64)> {
     let id = victim.id;
+    if s.force_field_blocks(src.id, id) { return None; }
     if src.offensive && s.recloning_protected(id, infinity_core::time::filetime_now()) { return None; }
     if let Some((character, generation)) = player {
         if generation.load(Ordering::Relaxed) || (!src.burst && !targets_of(*character).contains(&id)) { return None; }
@@ -162,13 +166,18 @@ pub(super) fn resident_target(s: &System, ball: &Ball) -> bool {
 /// The original actor-side application, executed inside the system actor's
 /// own turn: the admitted body, current defense and one roll decide the jam.
 fn apply_one_in_actor(s: &mut System, sde: &Arc<Sde>, src: &Source, gate: TargetGate) -> Option<Option<i64>> {
+    apply_result_in_actor(s, sde, src, gate, None).ok().flatten()
+}
+
+fn apply_result_in_actor(s: &mut System, sde: &Arc<Sde>, src: &Source, gate: TargetGate,
+    source: Option<crate::space::combat_facts::CombatSource>) -> Result<Option<Option<i64>>, crate::space::combat_facts::Refusal> {
     let id = gate.victim.id;
-    if gate.owner.is_some_and(|owner| s.drone(id).is_none_or(|d| d.owner() != owner)) { return None; }
+    if gate.owner.is_some_and(|owner| s.drone(id).is_none_or(|d| d.owner() != owner)) { return Ok(None); }
     // The admitted target must still be the same body instance: a removed
     // and re-added ball with a matching owner/type/char carries a new
     // membership and is rejected before the gate runs. Drone record
     // generation is per-order and stays out of this binding.
-    if s.combat_membership_generation(id) != gate.membership { return None; }
+    if s.combat_membership_generation(id) != gate.membership { return Ok(None); }
     // Resident targets read the current fit through the gate: a piloted
     // ship, an owned drone, or a persistent unpiloted hull. NPCs and
     // unowned drones evaluate the type-only snapshot as before; a gate
@@ -180,7 +189,7 @@ fn apply_one_in_actor(s: &mut System, sde: &Arc<Sde>, src: &Source, gate: Target
             src.resistance_attribute.map(|attribute| fit.dogma.value(key, attribute)),
             if matches!(key, Key::Drone(_)) { fit.drone_projection_revision() } else { fit.projection_revision() },
             if matches!(key, Key::Drone(_)) { fit.ship_id().zip(fit.projection_revision()) } else { None },
-        )) else { return None };
+        )) else { return Ok(None) };
         captured
     } else {
         let projections = s.projections_on(id);
@@ -189,16 +198,20 @@ fn apply_one_in_actor(s: &mut System, sde: &Arc<Sde>, src: &Source, gate: Target
     };
     let (index, defense) = primary(values).unwrap_or((0, 0.0));
     let strength = src.strengths[index] * resistance.unwrap_or(1.0);
-    let Some((_, _, multiplier)) = current_attempt(s, sde, src, &gate.victim, revision, owner_revision, &gate.player, gate.guard) else { return None };
+    let Some((_, _, multiplier)) = current_attempt(s, sde, src, &gate.victim, revision, owner_revision, &gate.player, gate.guard) else { return Ok(None) };
     let fighter_start = if let Some(SourceGuard::Fighter(fence)) = gate.guard {
-        Some(s.prepare_fighter_effect(fence, src.duration)?)
+        let Some(start) = s.prepare_fighter_effect(fence, src.duration) else { return Ok(None) };
+        Some(start)
     } else { None };
     if src.offensive { s.drone_attack(src.id, id); }
     if gate.roll < chance(strength, defense, multiplier) && src.duration.is_finite() && src.duration > 0.0 {
+        let reservation = source.filter(|_| !src.burst).map(|source|
+            s.reserve_effect_action(source, id, crate::lua::events::combat::CombatActionKind::TargetedJam, true)).transpose()?;
         combat::jamming::apply(s, src.id, src.module, id, src.duration);
+        if let Some(reservation) = reservation { s.finish_effect_action(reservation, 1.0); }
     }
     if let Some(start) = fighter_start { s.commit_fighter_effect(start); }
-    Some(s.combat_owner(id))
+    Ok(Some(s.combat_owner(id)))
 }
 
 /// A positional sphere has already selected this victim and reserved its
@@ -232,9 +245,10 @@ async fn apply_one(_db: &Db, world: &Arc<World>, system: i64, src: &Source, vict
                 Err(error) => { attempt.cancel_owned(); attempt.finish_in_actor(s); return Err(error); }
             }
         } else { None };
-        let admitted = apply_one_in_actor(s, &sde, &src, gate);
-        if let Some((attempt, _)) = offense.as_mut() { super::weapons::finish_reserved(s, attempt, key.as_deref(), admitted.is_some()); }
-        Ok(admitted)
+        let source = offense.as_ref().map(|(attempt, _)| attempt.facts());
+        let result = apply_result_in_actor(s, &sde, &src, gate, source);
+        if let Some((attempt, _)) = offense.as_mut() { super::weapons::finish_reserved(s, attempt, key.as_deref(), matches!(result, Ok(Some(_)))); }
+        result.map_err(|refusal| combat::damage::fact_refusal(system, refusal).unwrap_or_else(|| CallError::Internal(anyhow::anyhow!("ECM result refused: {refusal:?}"))))
     }).await.unwrap_or(Ok(None))?)
 }
 

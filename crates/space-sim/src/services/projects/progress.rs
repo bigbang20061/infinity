@@ -2,6 +2,7 @@
 //! Uses immutable source subjects and organization, complete participant intervals,
 //! and project snapshots. Policies run only outside locks; corporation and
 //! freelance projects share the prepared-delivery receipt and acknowledgement path.
+//! Militia completion subjects and corporations use their frozen terminal context.
 mod source;
 mod prepare;
 mod mining;
@@ -21,7 +22,11 @@ pub fn registration() -> crate::progress::DurableRegistration {
 /// Immutable event-time eligibility scope; never consult current membership.
 pub(crate) fn event_corporation(event: &crate::lua::events::GameEvent) -> Option<i64> {
     event.resource_metadata().or_else(|| crate::lua::events::combat::metadata(event))
-        .and_then(|(_, context)| context.corporation_id)
+        .or_else(|| match event {
+            crate::lua::events::GameEvent::FactionWarfareComplexCaptured { occurred_at, context, .. }
+            | crate::lua::events::GameEvent::FactionWarfareComplexDefended { occurred_at, context, .. } => Some((*occurred_at, context)),
+            _ => None,
+        }).and_then(|(_, context)| context.corporation_id)
 }
 
 /// Full collateral frame union, not only the pilot triggering the checkpoint.
@@ -40,7 +45,9 @@ pub(crate) fn event_actor(event: &crate::lua::events::GameEvent) -> Option<i64> 
         GameEvent::OreMined { char_id, .. } | GameEvent::GasHarvested { char_id, .. }
         | GameEvent::ManufacturingInstalled { char_id, .. } | GameEvent::ManufacturingDelivered { char_id, .. }
         | GameEvent::SignatureResolved { char_id, .. } | GameEvent::WreckSalvaged { char_id, .. }
-        | GameEvent::ContainerHacked { char_id, .. } | GameEvent::LoyaltyPointsEarned { char_id, .. } => Some(*char_id),
+        | GameEvent::ContainerHacked { char_id, .. } | GameEvent::LoyaltyPointsEarned { char_id, .. }
+        | GameEvent::FactionWarfareComplexCaptured { char_id, .. }
+        | GameEvent::FactionWarfareComplexDefended { char_id, .. } => Some(*char_id),
         GameEvent::DailyGoalCompleted { char_id, .. } | GameEvent::EverMarksEarned { char_id, .. }
         | GameEvent::StargateJumped { char_id, .. } => Some(*char_id),
         _ => None,

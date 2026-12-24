@@ -52,7 +52,7 @@ fn solar_names_resolve_ids_exact_and_unique_partial_but_refuse_ambiguity() {
     let systems = [(1, "Alpha-Centauri"), (2, "Alpha Prime"), (3, "Prime")].into_iter()
         .map(|(solar_system_id, name)| SolarSystem {
             solar_system_id, name: Some(name.into()), constellation_id: None,
-            region_id: None, faction_id: None, security: None, x: None, y: None, z: None,
+            region_id: None, faction_id: None, security: None, disabled: Some(false), x: None, y: None, z: None,
         }).collect();
     let map = Map::from_rows(systems, vec![], vec![], vec![], vec![], vec![], vec![], vec![]).unwrap();
     for text in ["1", " ALPHA--Centauri ", "centauri"] {
@@ -71,7 +71,7 @@ fn location_names_render_map_tokens_deduplicate_aliases_and_refuse_distinct_ids(
     use infinity_core::consts::{GROUP_MOON, GROUP_PLANET, GROUP_STARGATE};
     let systems = [(1, "Alpha"), (2, "Beta")].into_iter().map(|(solar_system_id, name)| SolarSystem {
         solar_system_id, name: Some(name.into()), constellation_id: None, region_id: None,
-        faction_id: None, security: None, x: None, y: None, z: None,
+        faction_id: None, security: None, disabled: Some(false), x: None, y: None, z: None,
     }).collect();
     let celestial = |item_id, group_id| Celestial { item_id, group_id: Some(group_id), type_id: None, solar_system_id: Some(1),
         x: None, y: None, z: None, radius: None, celestial_index: Some(4) };

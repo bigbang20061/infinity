@@ -49,6 +49,7 @@ impl System {
         }} }
         self.prune_observers();
         self.ms = ms;
+        self.ess_tick();
         mark = phase!(PruneObservers);
         sovereignty::links::tick(self);
         mark = phase!(Sovereignty);
@@ -101,6 +102,7 @@ impl System {
                     let activated = aligning && b.is_warping();
                     self.target_states.get_mut(&id).unwrap().vel = b.vel;
                     if activated {
+                        self.ess_departure(id);
                         self.stop_all_followers(id); self.drone_controller_lost(id);
                         self.invalidate_missile_target(id); self.invalidate_missile_launcher(id);
                     }
@@ -133,6 +135,7 @@ impl System {
                     let char_id = b.char_id;
                     self.refresh_scene_location(id);
                     if was_warping && stopped {
+                        self.field_warp_exit(id);
                         if let Some(char_id) = char_id {
                             crate::progress::publish_live(&self.progress_registry, &crate::lua::events::GameEvent::WarpArrived {
                                 char_id, system_id: self.id,
@@ -145,9 +148,11 @@ impl System {
                 }
                 mark = phase!(Positions);
             } else { mark = phase!(Behavior); }
+            self.force_field_step();
             self.scan_missile_segment(logical_ms, anchor_ms, evolved);
             self.current_time += 1;
             crate::space::abyssal::tick(self);
+            self.facwar_tick();
             mark = phase!(Missiles);
             self.broadcast_warp_corrections(self.current_time, collisions);
             self.publish_scene_boundary(self.current_time, collisions);
@@ -175,6 +180,7 @@ impl System {
         let pending_combat = self.actor_combat.values().any(|record| record.pending.is_some());
         if self.snapshot_positions.is_empty() && !pending_combat && !self.loaded_outstanding()
             && !self.bounty_checkpoint_pending()
+            && !self.facwar_dirty()
             && !self.combat_facts.as_ref().is_some_and(|facts| facts.is_dirty() || facts.batch_count() != 0) {
             self.snapshot_due = 0;
         } else {

@@ -3,6 +3,13 @@
 
 #[cfg(test)]
 pub(crate) mod accounts;
+#[cfg(all(test, any(feature = "tests-services", all(feature = "tests-content", feature = "tests-gateway"))))]
+pub(crate) async fn set_customs_home(db: &crate::db::Db, owner: i64, station: i64) {
+    assert_eq!(db.execute("UPDATE game.characters SET home_station_id=$2 WHERE character_id=$1 AND home_station_id IS NULL",
+        &[&owner, &station]).await.unwrap(), 1);
+}
+#[cfg(all(test, feature = "tests-services"))]
+pub(crate) mod starbases;
 #[cfg(test)]
 pub(crate) mod asteroids;
 #[cfg(test)]

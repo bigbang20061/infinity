@@ -4,7 +4,7 @@ use infinity_sde::map::{Map, SolarSystem};
 fn empire_boundary_is_positive_security_only() {
     let systems = [0.3, 0.0, -0.2].into_iter().enumerate().map(|(index, security)| SolarSystem {
         solar_system_id: index as i64 + 1, name: None, constellation_id: None, region_id: None,
-        faction_id: None, security: Some(security), x: None, y: None, z: None,
+        faction_id: None, security: Some(security), disabled: Some(false), x: None, y: None, z: None,
     }).collect();
     let map = Map::from_rows(systems, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()).unwrap();
     let mut sde = infinity_sde::testing::empty(crate::sde::dbuff::BINDING_BYTES, crate::tests::SUPER_WEAPON_CONTENT);

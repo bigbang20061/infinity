@@ -41,6 +41,10 @@ pub enum RecoveryPlan {
     Store { character: i64, user: i64, system: i64, old: i64, old_type: i32, host: i64 },
     BoardStored { character: i64, user: i64, system: i64, old: i64, old_type: i32,
         host: i64, target: i64, target_type: i32, prior_owner: i64 },
+    /// Array storage preserves personal ownership. A missing target means
+    /// StoreVessel creates a fresh capsule; an existing capsule stays outside.
+    Array { character: i64, user: i64, system: i64, old: i64, old_type: i32,
+        host: i64, target: Option<(i64, i32)>, store_old: bool },
     /// Voluntary eject: the old hull stays in space and the target is a new
     /// capsule whose id only exists once the transaction has committed.
     Eject { character: i64, user: i64, system: i64, old: i64, old_type: i32 },
@@ -68,10 +72,13 @@ pub async fn recovery(ex: &(impl Executor + ?Sized), plan: &RecoveryPlan) -> Res
             (*character, *user, *system, *old, *old_type, *host, None, infinity_core::consts::TYPE_CAPSULE, *character, true, false, true),
         RecoveryPlan::BoardStored { character, user, system, old, old_type, host, target, target_type, prior_owner } =>
             (*character, *user, *system, *old, *old_type, *host, Some(*target), *target_type, *prior_owner, false, false, false),
+        RecoveryPlan::Array { character, user, system, old, old_type, host, target, store_old } =>
+            (*character, *user, *system, *old, *old_type, *host, target.map(|pair| pair.0),
+             target.map_or(infinity_core::consts::TYPE_CAPSULE, |pair| pair.1), *character, *store_old, false, target.is_none()),
         RecoveryPlan::Eject { character, user, system, old, old_type } =>
             (*character, *user, *system, *old, *old_type, *system, None, infinity_core::consts::TYPE_CAPSULE, *character, false, false, true),
     };
-    let flag = infinity_core::consts::FLAG_SHIP_HANGAR;
+    let flag = if matches!(plan, RecoveryPlan::Array { .. }) { 0 } else { infinity_core::consts::FLAG_SHIP_HANGAR };
     let row = ex.query_opt("SELECT ch.ship_id AS selected, ch.corporation_id,
         COALESCE(co.alliance_id,-1)::bigint AS alliance_id,
         old_item.x AS old_x, old_item.y AS old_y, old_item.z AS old_z,

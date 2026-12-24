@@ -1,9 +1,9 @@
 //! Trade restrictions, direct skill purchase, compressor, weapon and jump-drive
-//! target whitelist type lists and mercenary activity gate membership from
+//! target whitelist type lists, random-jump ship restrictions and mercenary activity gate membership from
 //! `sde_native.typelist`. Membership follows `evetypes/__init__.py:GetTypeIDsFromTypeList`.
 //! Startup fails if any requested restriction or whitelist list is missing.
 use std::collections::{HashMap, HashSet};
-use infinity_core::{consts::{dogma::{jump_drive::ATTR_JUMP_TARGET_BEACON_LIST, ATTR_COMPRESSIBLE_ITEMS_TYPE_LIST, ATTR_VALID_TARGET_WHITELIST}, TYPE_LIST_SKILLS_AVAILABLE_FOR_PURCHASE}};
+use infinity_core::{consts::{dogma::{jump_drive::ATTR_JUMP_TARGET_BEACON_LIST, ATTR_COMPRESSIBLE_ITEMS_TYPE_LIST, ATTR_VALID_TARGET_WHITELIST}, ess::LINKABLE_TYPES_LIST, TYPE_LIST_SKILLS_AVAILABLE_FOR_PURCHASE}};
 use crate::rows::typelists as dao;
 use super::types::Types;
 
@@ -17,10 +17,14 @@ const UNTRASHABLE_LIST: i64 = 298;
 const UNSTRIPPABLE_LIST: i64 = 338;
 /// SDE `allowedShipsList` used by mercenary tactical operation acceleration gates.
 pub const MERCENARY_ACTIVITY_SHIPS: i64 = 793;
+/// SDE typelist `InvalidShipGroupsForRandomJump`, used by `randomJump`.
+pub const INVALID_SHIP_GROUPS_FOR_RANDOM_JUMP: i64 = 135;
 /// abyss/game_mode.py ship lists, proximity restriction and SDE suppressor targets.
 const ABYSS_REQUIRED_LISTS: [i64; 5] = [57, 92, 233, 50, 46];
+/// SDE regular militia complex ship admission and forbidden fitted-module lists.
+const FW_REQUIRED_LISTS: [i64; 9] = [511, 512, 513, 514, 515, 516, 517, 854, 984];
 /// Startup lists required by inventory restrictions, purchase and activity gates.
-const REQUIRED_LISTS: [i64; 6] = [NON_TRADABLE_LIST, SOULBOUND_LIST, TYPE_LIST_SKILLS_AVAILABLE_FOR_PURCHASE, UNTRASHABLE_LIST, UNSTRIPPABLE_LIST, MERCENARY_ACTIVITY_SHIPS];
+const REQUIRED_LISTS: [i64; 8] = [NON_TRADABLE_LIST, SOULBOUND_LIST, TYPE_LIST_SKILLS_AVAILABLE_FOR_PURCHASE, UNTRASHABLE_LIST, UNSTRIPPABLE_LIST, MERCENARY_ACTIVITY_SHIPS, INVALID_SHIP_GROUPS_FOR_RANDOM_JUMP, LINKABLE_TYPES_LIST];
 
 pub struct TypeLists(HashMap<i64, dao::TypeList>);
 
@@ -28,6 +32,7 @@ impl TypeLists {
     pub fn requested_ids(types: &Types) -> anyhow::Result<HashSet<i64>> {
         let mut ids = HashSet::from(REQUIRED_LISTS);
         ids.extend(ABYSS_REQUIRED_LISTS);
+        ids.extend(FW_REQUIRED_LISTS);
         for attr in [ATTR_COMPRESSIBLE_ITEMS_TYPE_LIST, ATTR_VALID_TARGET_WHITELIST, ATTR_JUMP_TARGET_BEACON_LIST] {
             for value in types.iter().filter_map(|ty| ty.attribute(attr)) {
                 anyhow::ensure!(value.is_finite() && value > 0.0 && value.fract() == 0.0 && value < i64::MAX as f64,

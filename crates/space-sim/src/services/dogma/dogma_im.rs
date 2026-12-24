@@ -1,7 +1,8 @@
 //! `dogmaIM` RPC routing for `eve/client/script/dogma/` and `godma.py`, including its module repair methods.
 //! Handlers use game item and dogma tables, SDE data and the space actor.
-//! Targeting on behalf of another object is not supported and is refused.
+//! POS OBO and battery effects are bound to a live controller lease.
 //! State and gameplay mechanics remain in the delegated feature modules.
+pub(in crate::services) mod batteries;
 use super::{brain, info::*};
 use infinity_service::call::{db_err, value_id_list, Call, CallResult}; use infinity_service::values::keyval;
 use crate::services::{exploration, skills};
@@ -17,7 +18,7 @@ use tracing::warn;
 pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> CallResult {
     let flag = |i: usize| call.args.get(i).map(|v| !v.is_none() && v.as_int() != Some(0)).unwrap_or(false);
     match call.method {
-        "AddTargetOBO" | "RemoveTargetOBO" => Err(infinity_service::call::notify_error(infinity_core::messages::ship::TARGET_OBO_UNAVAILABLE)),
+        "AddTargetOBO" | "RemoveTargetOBO" => crate::services::starbases::control::target(c,call).await,
         "CreateNewbieShip" => crate::services::fitting::newbie::ship(c, call).await,
         "CreateNewbieBonusItems" => crate::services::fitting::newbie::bonus(c, call).await,
         "AddTarget" => targeting_charges::add_target(c, call.args.first().and_then(|v| v.as_int()).unwrap_or(0)).await,
@@ -76,6 +77,7 @@ pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> CallResult {
             // fitted module activation continues to use effect names.
             let anchor = call.args.get(1).and_then(Value::as_int).and_then(|id| i32::try_from(id).ok())
                 .or_else(|| c.sde.dogma.effects_by_name(&effect_name).next().map(|effect| effect.effect_id));
+            if let Some(reply)=batteries::dispatch(c,call,item_id,anchor).await {return reply;}
             if call.method == "Activate" && anchor.is_some_and(|effect| matches!(effect,
                 infinity_core::consts::dogma::EFFECT_ANCHOR_DROP | infinity_core::consts::dogma::EFFECT_ANCHOR_LIFT)) {
                 return crate::services::ship::deployables::operations::activate(&Identity::from_session(&c.session), &c.db, &c.world, &c.sde,
@@ -123,7 +125,7 @@ pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> CallResult {
             Ok(keyval([
                 ("charInfo", char_info),
                 ("shipInfo", ship_info),
-                ("structureInfo", Value::None),
+                ("structureInfo", batteries::structure(c,call.args.get(2).and_then(Value::as_int)).await?),
                 ("shipModifiedCharAttribs", Value::None),
                 ("systemWideEffectsOnShip", Value::None),
                 // (instanceCache, instanceFlagQuantityCache, weaponBanks, heatStates) for MakeShipActive.
@@ -136,6 +138,7 @@ pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> CallResult {
         "ShipGetInfo" => Ok(Value::Dict(ship_info(c).await?)),
         "CharGetInfo" => character_info(c).await,
         "ItemGetInfo" => {
+            if let Some(key @ Value::Tuple(_))=call.args.first(){return batteries::sublocation(c,key).await;}
             let item_id = call.args.first().and_then(|v| v.as_int()).unwrap_or(0);
             let items = load_items(&c.db, &c.sde, ItemQuery::Id(item_id)).await.map_err(db_err)?;
             match items.into_iter().next() {
@@ -146,6 +149,9 @@ pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> CallResult {
                     if item.category_id == i64::from(infinity_core::consts::CATEGORY_SHIP) && item.singleton && item.quantity == 1
                         && overrides.iter().any(|row| row.attribute_id == infinity_core::consts::dogma::ATTR_CAPACITY && row.cargo_unlimited) {
                         attrs.insert(i64::from(infinity_core::consts::dogma::ATTR_CAPACITY), crate::services::fit::cargo::UNLIMITED_CARGO_WIRE_CAPACITY);
+                    }
+                    if crate::services::starbases::control::effect(&c.sde,item.type_id).is_some(){
+                        return batteries::item(c,item_id).await;
                     }
                     let online = online_modules(c, item.location_id).await?.contains(&item.item_id);
                     let char_id = c.session.int("charid").unwrap_or(0);

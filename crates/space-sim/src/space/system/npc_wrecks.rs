@@ -411,20 +411,15 @@ impl System {
     /// Unavailable, never a degraded `false`.
     pub(crate) fn loot_orgs(&self, character: i64, root: i64, at: i64) -> Result<loot::LootOrgs, CallError> {
         let Some(owner_ball) = self.ball(root) else { return Err(denied()) };
-        let owner_corporation = owner_ball.corp_id;
-        let owner_alliance = (owner_ball.alliance_id > 0).then_some(owner_ball.alliance_id);
         let Some(record) = self.pilot_ball(character).and_then(|ball| self.actor_combat.get(&ball.id))
             else { return Err(infinity_service::call::notify_error(messages::crimewatch::SAFETY_UNAVAILABLE)) };
         let crate::space::combat::law::LawSlot::Current { inputs, .. } = &record.law
             else { return Err(infinity_service::call::notify_error(messages::crimewatch::SAFETY_UNAVAILABLE)) };
-        let crate::space::combat::law::OwnerKind::Character {
-            character: owner, corporation: caller_corporation, alliance: caller_alliance, friendly_fire, ..
-        } = &inputs.owner else { return Err(infinity_service::call::notify_error(messages::crimewatch::SAFETY_UNAVAILABLE)) };
+        let crate::space::combat::law::OwnerKind::Character { character: owner, .. } = &inputs.owner
+            else { return Err(infinity_service::call::notify_error(messages::crimewatch::SAFETY_UNAVAILABLE)) };
         if *owner != character { return Err(infinity_service::call::notify_error(messages::crimewatch::SAFETY_UNAVAILABLE)); }
-        let at_war = inputs.wars.iter().any(|war| war.starts_at < at && war.finishes_at.is_none_or(|f| f > at)
-            && loot::war_crosses(war.declared_by, war.against,
-                *caller_corporation, *caller_alliance, owner_corporation, owner_alliance));
-        Ok(loot::LootOrgs { owner_corporation, friendly_fire_legal: friendly_fire.effective(at), at_war })
+        loot::from_law(inputs, owner_ball, at)
+            .ok_or_else(|| infinity_service::call::notify_error(messages::crimewatch::SAFETY_UNAVAILABLE))
     }
 
     /// Rights/safety verdict for one caller taking from `entry`'s root at
@@ -597,8 +592,9 @@ impl System {
             })
         }).collect();
         let empty = items.is_empty();
-        let ball = debris_ball(root, prepared.wreck_type, prepared.owner, prepared.corp,
+        let mut ball = debris_ball(root, prepared.wreck_type, prepared.owner, prepared.corp,
             prepared.pos, prepared.radius, Some(prepared.source_ship), empty, self.ms);
+        ball.set_war_faction_id(prepared.war_faction_id);
         self.install_npc_root(NpcWreckKind::Wreck, ball, items, None, prepared.rights);
         self.npc_wreck_ensure_ids();
         true
@@ -620,7 +616,8 @@ impl System {
             })
         }).collect();
         let empty = items.is_empty();
-        let ball = debris_ball(root, wreck_type, owner, corp, pos, radius, source_ship, empty, self.ms);
+        let mut ball = debris_ball(root, wreck_type, owner, corp, pos, radius, source_ship, empty, self.ms);
+        ball.set_war_faction_id(self.pilot_ball(owner).and_then(|pilot| self.current_law_inputs(pilot.id)).and_then(|inputs| inputs.war_faction_id));
         let rights = {
             let player_corp = corp != 0 && self.sde().is_some_and(|sde| sde.npc_corporations.get(corp).is_none());
             LootRights {

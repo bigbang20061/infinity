@@ -9,6 +9,7 @@ pub mod crimewatch;
 pub mod dbuff;
 pub mod dogma;
 pub mod dynamic_items;
+pub mod ess;
 pub mod expert_systems;
 pub mod graphic_locations;
 pub mod industry;

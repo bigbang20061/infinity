@@ -13,7 +13,7 @@ fn capacity_refusal_is_user_visible_but_replay_is_benign() {
     assert!(matches!(fact_refusal(1, Refusal::SafetyUnavailable), Some(CallError::User { msg, dict }) if msg == infinity_core::messages::MSG_CUSTOM_NOTIFY && dict == vec![("notify".into(), marshal::Value::unicode(infinity_core::messages::crimewatch::SAFETY_UNAVAILABLE))]));
 }
 
-async fn hit(world: &Arc<World>, db: &Db, system: i64, target: i64, source: i64, raw: [f64; 4], forced: bool) -> Option<DamageOutcome> {
+pub(in crate::services) async fn hit(world: &Arc<World>, db: &Db, system: i64, target: i64, source: i64, raw: [f64; 4], forced: bool) -> Option<DamageOutcome> {
     let facts = world.with(system, move |s| s.prepare_combat_source(source, None, None, Some(1), infinity_service::facts::FactOrigin::Natural, crate::space::targeting::next_generation(), 1, 1, |_| true)).await.unwrap().unwrap();
     apply_damage_guarded(db, world, system, target, raw, DamageSource { facts: Some(facts), force_origin: forced.then_some(infinity_service::facts::FactOrigin::Natural), ..Default::default() }, false, |_| true).await.unwrap()
 }
@@ -154,5 +154,78 @@ async fn recovery_proof_checks_all_old_members_and_keeps_drift_dying() {
         assert_eq!(recovery_proof(db, &source).await.unwrap(), (true, false));
     }).await;
     f.cleanup().await;
+    if let Err(panic) = result { std::panic::resume_unwind(panic); }
+}
+
+#[cfg(feature = "tests-content")]
+#[tokio::test]
+#[ignore = "requires dedicated INFINITY_TEST_DATABASE_URL, imported SDE and external flock; run in its own process"]
+async fn militia_hub_damage_requires_vulnerability_and_flips_without_generic_loss() {
+    use infinity_storage::dao::facwar::{complexes, systems};
+    let (db, world, system) = crate::services::exploration::facwar::tests::scene_fixture().await;
+    let fixture = crate::services::tests::fixture::create(&db).await.unwrap();
+    let character = fixture.character;
+    let kind = world.sde().types.iter().find(|ty| ty.category_id == Some(infinity_core::consts::CATEGORY_SHIP)
+        && ty.published == Some(true)).unwrap().type_id;
+    let ship = creation::positioned(&db, kind, character, system, [0.0; 3]).await.unwrap();
+    admit(&db, &world, system, ball(ship, kind, character, Some(character), 0.0)).await;
+    crate::services::tests::fixture::bind_cold(&world, system, kind, &[(character, ship)]).await;
+    let (sender, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    world.register_pilot(character, sender);
+    world.set_online_session(character, Some(infinity_core::session::OnlineSession {
+        corp_account_key: None, character_id: character, user_id: Some(fixture.account),
+        session_id: character, ship_id: Some(ship), station_id: None, system_id: Some(system),
+        corporation_id: None, alliance_id: None, faction_id: None, fleet_id: None,
+        role: 0, corporation_role: 0,
+    }));
+    let result = crate::tests::catch_scenario(async {
+        let hub = complexes::load_hub(&db, system).await.unwrap().item_id;
+        let before = systems::get(&db, system).await.unwrap().unwrap();
+        let attacker = world.sde().facwar.warzone(system).unwrap().factions.into_iter()
+            .find(|faction| *faction != before.occupier_id).unwrap();
+        let pin = crate::lua::content_policy(crate::lua::content::fw_complexes::NAMESPACE).unwrap();
+        let threshold = pin.fw_complexes().unwrap().vulnerability_vp;
+        let mut next = before.clone();
+        next.vp_score = threshold - 1;
+        crate::services::facwar::operations::update(&db, &world, &before, next.clone()).await.unwrap();
+        world.with(system, move |s| s.refresh_character_war_faction(character, Some(attacker))).await.unwrap();
+        assert!(hit(&world, &db, system, hub, ship, [1e30; 4], false).await.is_none());
+        let below = next.clone();
+        next.vp_score = threshold;
+        crate::services::facwar::operations::update(&db, &world, &below, next).await.unwrap();
+        world.with(system, move |s| s.refresh_character_war_faction(character, None)).await.unwrap();
+        assert!(hit(&world, &db, system, hub, ship, [1e30; 4], false).await.is_none());
+        let defender = before.occupier_id;
+        world.with(system, move |s| s.refresh_character_war_faction(character, Some(defender))).await.unwrap();
+        assert!(hit(&world, &db, system, hub, ship, [1e30; 4], false).await.is_none());
+        world.with(system, move |s| s.refresh_character_war_faction(character, Some(attacker))).await.unwrap();
+        let outcome = hit(&world, &db, system, hub, ship, [1e30; 4], false).await.unwrap();
+        assert!(outcome.dealt > 0.0 && !outcome.lethal, "occupation owns the terminal, not ship loss");
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !world.with(system, move |s| s.facwar_state.hub.as_ref().is_some_and(|h|
+                h.id == hub && h.owner == attacker && h.vp == 0 && !h.pending)).await.unwrap() {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }).await.expect("hub flip was not published");
+        let flipped = systems::get(&db, system).await.unwrap().unwrap();
+        assert_eq!((flipped.occupier_id, flipped.vp_score), (attacker, 0));
+        let rebuilt = complexes::load_hub(&db, system).await.unwrap();
+        assert_eq!((rebuilt.item_id, rebuilt.health), (hub, [1.0; 3]));
+        assert_eq!(world.with(system, move |s| s.combat_phase(hub)).await.flatten(),
+            Some(crate::space::combat::CombatPhase::Live));
+        let expected = ["OnFacWarBunkerVulnerable", "OnFacWarBunkerNonVulnerable",
+            "OnWarzoneOccupationStateUpdated", "OnVictoryPointStateUpdated"];
+        let mut observed = [false; 4];
+        while let Ok((event, args)) = notices.try_recv() {
+            crate::services::tests::capture_notice(&event, &args);
+            if let Some(index) = expected.iter().position(|name| *name == event) { observed[index] = true; }
+        }
+        for (event, seen) in expected.into_iter().zip(observed) {
+            assert!(seen, "committed hub transition must publish {event}");
+        }
+    }).await;
+    world.remove_ball(system, ship).await;
+    world.unregister_pilot_generation(character, None);
+    crate::services::tests::fixture::cleanup(&db, fixture).await.unwrap();
     if let Err(panic) = result { std::panic::resume_unwind(panic); }
 }

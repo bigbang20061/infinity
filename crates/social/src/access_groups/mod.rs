@@ -1,7 +1,7 @@
 //! Access groups for structure editors, shared bookmarks and freelance admission.
 //! Default player-corporation groups are lazily persisted with unique corporation
 //! creators. Members and administrators always reflect the active roster and roles.
-//! Structure ACL policies and immediate affiliation-change cache eviction are unsupported.
+//! Structure profiles share the same authority. Affiliation changes apply at next lookup.
 pub mod authority;
 mod owner_group_manager;
 
@@ -14,21 +14,12 @@ use infinity_sde::Sde;
 use marshal::Value;
 use std::sync::Arc;
 
-/// `ownergroups/ownergroupConst.py`: no matching membership.
-pub(crate) const NONE: i32 = -1;
-/// `ownergroups/ownergroupConst.py`: member.
-pub const MEMBER: i32 = 0;
-/// `ownergroups/ownergroupConst.py`: manager.
-pub(crate) const MANAGER: i32 = 1;
-/// `ownergroups/ownergroupConst.py`: administrator.
-pub const ADMIN: i32 = 2;
-/// `ownergroups/ownergroupConst.py`: excluded.
-pub(crate) const EXCLUDED: i32 = 3;
-/// `ownergroups/ownergroupConst.py`: public owner ID.
-pub(crate) const PUBLIC: i64 = 0;
+pub use infinity_service::access_groups::{ADMIN, MEMBER};
+pub(crate) use infinity_service::access_groups::{NONE, MANAGER, EXCLUDED, PUBLIC};
 
 /// Runtime-owned gateway encoding for committed ACL deletion; social owns authority.
 pub trait AclNotices: Notifications {
+    fn structure_access_changed(&mut self, affected: &[infinity_storage::dao::structures::bindings::AffectedStructure], docking_profiles: &std::collections::BTreeSet<i64>);
     fn freelance_acl_deleted(&mut self, project: &str, acl: i64, characters: &[i64]) -> Result<(), infinity_service::call::CallError>;
 }
 /// Serializes commits and notifications so revocation cannot be overtaken by an older

@@ -55,6 +55,7 @@ impl UserData for Input {
 enum PreparedAction {
     Inject { type_id: i32, quantity: u32, credit_type: i32, credit_quantity: u32 },
     Exchange { issuer: i64, chips: Arc<Vec<(i32, u32)>> },
+    Node(NodeAction),
 }
 
 pub(crate) struct PreparedPlan {
@@ -66,12 +67,52 @@ pub(crate) struct PreparedPlan {
 pub(super) enum Action {
     Inject { type_id: i32, quantity: u32, credit_type: i32, credit_quantity: u32 },
     Exchange { issuer: i64, chips: Arc<Vec<(i32, u32)>>, total: i64 },
+    Node(NodeAction),
 }
 
 pub(crate) struct AdmittedPlan {
     admission: Arc<OwnedAdmission>,
     action: Action,
 }
+#[derive(Clone)]
+pub(crate) enum NodeAction {
+    Unlock { node: u32, level: u32, offered: Arc<Vec<super::model::OfferedItem>> },
+    Assign { node: u32 },
+    Finish { node: u32, online_qa: bool },
+}
+
+impl NodeAction {
+    pub(super) fn node(&self) -> u32 {
+        match self { Self::Unlock { node, .. } | Self::Assign { node } | Self::Finish { node, .. } => *node }
+    }
+}
+
+#[derive(Clone)]
+struct NodeInput { node: u32, level: u32, allowed: bool }
+impl UserData for NodeInput {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("node", |_, this| Ok(this.node));
+        fields.add_field_method_get("level", |_, this| Ok(this.level));
+        fields.add_field_method_get("allowed", |_, this| Ok(this.allowed));
+    }
+}
+
+pub(crate) fn plan_node(pin: &PinnedPolicy, action: NodeAction, deadline: Instant) -> Result<PreparedPlan, CallError> {
+    let definitions = pin.adaption().ok_or_else(invalid)?.clone();
+    let node = action.node();
+    let purchase = definitions.purchase(node).ok_or_else(|| super::operations::refusal(&definitions, adaption::INVALID))?;
+    let (operation, level, allowed) = match &action {
+        NodeAction::Unlock { level, .. } => ("UnlockNode", *level, *level < purchase.max_level),
+        NodeAction::Assign { .. } => ("AssignMission", 0, purchase.unlock == crate::lua::content::adaption::raw::Unlock::Mission),
+        NodeAction::Finish { online_qa, .. } => ("FinishMission", 0, *online_qa && purchase.unlock == crate::lua::content::adaption::raw::Unlock::Mission),
+    };
+    let result = pin.run_adaption(operation, NodeInput { node, level, allowed }, deadline)?;
+    let Value::Table(table) = result else { return Err(super::operations::refusal(&definitions, adaption::INVALID)); };
+    fields(&table, &["node", "level"])?;
+    if integer(&table, "node")? != i64::from(node) || integer(&table, "level")? != i64::from(level) { return Err(invalid()); }
+    Ok(PreparedPlan { pin: pin.clone(), definitions, action: PreparedAction::Node(action) })
+}
+
 
 impl PreparedPlan {
     pub(crate) fn admit(self, admission: Arc<OwnedAdmission>) -> Result<Option<AdmittedPlan>, CallError> {
@@ -81,6 +122,7 @@ impl PreparedPlan {
             return Err(super::operations::refusal(&self.definitions, adaption::CONFLICT));
         }
         let action = match self.action {
+            PreparedAction::Node(action) => Action::Node(action),
             PreparedAction::Inject { type_id, quantity, credit_type, credit_quantity } => Action::Inject { type_id, quantity, credit_type, credit_quantity },
             PreparedAction::Exchange { issuer, chips } => {
                 let mut total = 0i64;
@@ -94,6 +136,13 @@ impl PreparedPlan {
             }
         };
         Ok(Some(AdmittedPlan { admission, action }))
+    }
+    pub(crate) fn economic(&self) -> bool {
+        match &self.action {
+            PreparedAction::Node(NodeAction::Unlock { node, .. }) => self.definitions.purchase(*node).is_some_and(|p| p.unlock == crate::lua::content::adaption::raw::Unlock::Material),
+            PreparedAction::Node(_) => false,
+            _ => true,
+        }
     }
 }
 

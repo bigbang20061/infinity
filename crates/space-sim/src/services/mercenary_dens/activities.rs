@@ -65,7 +65,7 @@ pub(crate) async fn start(resources:Resources,identity:Identity,id:Uuid)->Result
         if row.started_at.is_some() {return Ok(Err(Error::Conflict));}
         let Some(current)=infinity_storage::dao::characters::ship::current(tx,character).await.map_err(db_err)? else {return Ok(Err(Error::Forbidden));};
         if !den.enabled||den.orphaned||den.reinforced_until.is_some()||row.status!="offered"||row.expires_at<=now||current.station.is_some()||current.system!=Some(row.system_id)||current.ship!=Some(ship) {return Ok(Err(Error::Forbidden));}
-        let instance=crate::services::exploration::dungeons::instances::create_in(tx,id,character,row.system_id,row.template_id,&row.content_version,row.expires_at,position).await?;
+        let instance=crate::services::exploration::dungeons::instances::create_in(tx,id,character,row.system_id,row.template_id,&row.content_version,row.expires_at,position,infinity_service::facts::FactOrigin::Natural).await?;
         if !dao::start(tx,&key,now).await.map_err(db_err)? {return Err(authority::refused());}
         let mut row=row;row.started_at=Some(now);row.status="started".into();let activity=project(&row)?;
         notices::started(outbox,&activity)?;

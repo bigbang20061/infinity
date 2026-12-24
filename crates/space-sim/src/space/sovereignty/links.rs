@@ -2,6 +2,8 @@
 //! Persisted Hubs and command nodes share replay, checkpoints and source
 //! invalidation. Nodes retain the source Hub epoch and ADM, not the host system
 //! defense multiplier. Live links and offline scoring are never restored.
+//! Jump refusals resolve the actual active link's module type from its ship's
+//! resident fit; missing fitted metadata is an error, never an unlocked ship.
 mod score;
 mod replay;
 mod worker;
@@ -9,6 +11,7 @@ mod worker;
 use std::{collections::{BTreeMap, HashMap}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 use {infinity_storage::dao::sovereignty::{capture::CaptureRow, sources::SourceChange}, crate::{services::sovereignty::{CaptureContributor, CaptureObservation}, space::{System, combat::{CombatPhase, valid_condition}, dist}}};
 use infinity_core::time::filetime_from_unix_ms;
+use infinity_service::call::CallError;
 
 #[derive(Clone)]
 pub(crate) struct LinkCycle {
@@ -234,8 +237,23 @@ pub(crate) fn stop(system: &mut System, module: i64, activation: &Arc<AtomicBool
     replay::boundary(system, target, now);
 }
 
+fn blocking_module(system: &System, ship: i64) -> Option<i64> {
+    system.sovereignty.links.targets.values().find_map(|state| state.active.iter()
+        .find_map(|(&module, link)| (link.contributor.ship_id == ship).then_some(module)))
+}
+
 pub(crate) fn blocks(system: &System, ship: i64) -> bool {
-    system.sovereignty.links.targets.values().any(|state| state.active.values().any(|link| link.contributor.ship_id == ship))
+    blocking_module(system, ship).is_some()
+}
+
+/// Resolve the very link that blocks this ship, including its warmup phase.
+/// A requested stop keeps blocking until the existing lifecycle retires it.
+pub(crate) fn blocking_module_type(system: &System, ship: i64) -> Result<Option<i32>, CallError> {
+    let Some(module) = blocking_module(system, ship) else { return Ok(None); };
+    let type_id = system.resident_fit(ship, |fit, _|
+        fit.dogma.source_type(infinity_dogma::Key::Module(module))).flatten()
+        .ok_or_else(|| CallError::Internal(anyhow::anyhow!("active Entosis module {module} missing from resident ship {ship} fit")))?;
+    Ok(Some(type_id))
 }
 
 /// Capital-sized ships cannot receive assistance while an Entosis link is active.

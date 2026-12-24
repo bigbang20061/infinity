@@ -82,8 +82,14 @@ pub(crate) mod damageable;
 pub mod sovereignty;
 pub(crate) mod upgrade_effects;
 pub(crate) mod access;
+pub(crate) mod planetary_launch;
 pub(crate) mod skyhooks;
+pub(crate) mod customs;
+pub(crate) mod starbases;
+pub(crate) mod structures;
+pub(crate) mod ess;
 pub(crate) mod mercenary_dens;
+pub(crate) mod facwar;
 pub(crate) mod combat_facts;
 pub(crate) mod targeting;
 pub(crate) mod probe_ids;
@@ -108,6 +114,7 @@ mod loading;
 pub(crate) mod npc_wrecks;
 pub(crate) mod session_change;
 pub(crate) mod safe_logoff;
+pub(crate) mod disconnect_warp;
 pub(crate) mod self_destruct;
 pub use warp::{WarpOutcome, WarpState};
 pub use npc::{HOSTILE_TO_ALL, NpcAction, NpcBrain, NpcConfig, NpcEffects, NpcFuture};
@@ -578,6 +585,7 @@ impl Pilots {
 
 /// Actor facade. Actor closures must never await, access the DB or call World.
 pub struct World {
+    starbase_gates: starbases::Gates,
     db: Db,
     sde: Arc<Sde>,
     progress_registry: Arc<crate::progress::Registry>,
@@ -612,6 +620,7 @@ impl World {
             observers: Default::default(), pilots: Arc::new(Pilots { capacity, ..Pilots::default() }), bindings: Default::default(),
             sleeping_npcs: Default::default(), law: Default::default(),
             ship_locks: Default::default(),
+            starbase_gates: Default::default(),
             weak: weak.clone(), notice_hub: crate::gateway::notices::NoticeHub::new(), sovereignty_ready: Default::default(), bounties: Arc::new(bounties::Coordinator::new()),
             fighters: Arc::new(crate::services::fighters::owned::Owner::new()),
             indices: Mutex::new(crate::services::sovereignty::indices::model::IndexCapability::Unavailable(

@@ -83,3 +83,14 @@ pub(crate) fn target(caller: i64, item: i64, system: i64) -> Option<i64> {
         || !st.is_member(fleet, beacon.owner) { return None; }
     Some(beacon.deployment)
 }
+
+/// Current permission-bearing, unexpired deployable view for the map reader.
+pub(crate) fn map_fields(caller: i64) -> Vec<(i64, i64, i64)> {
+    let st = state();
+    let Some(&fleet) = st.of.get(&caller) else { return Vec::new() };
+    if !st.is_member(fleet, caller) { return Vec::new(); }
+    let Some(group) = st.fleets.get(&fleet) else { return Vec::new() };
+    let now = infinity_core::time::filetime_now();
+    group.deployable_beacons.iter().filter(|(_, beacon)| beacon.expires > now && st.is_member(fleet, beacon.owner))
+        .map(|(&item, beacon)| (beacon.system, item, beacon.deployment)).collect()
+}

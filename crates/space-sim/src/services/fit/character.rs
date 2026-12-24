@@ -14,6 +14,9 @@
 //! captured FILETIME instead of resurrecting until a timer fires. The
 //! package also carries the owner's runtime modifier source scalars so a
 //! drone's copied owner domain keeps the ship's live buffs.
+//! Purchased adaptation nodes travel in this same character domain, but only
+//! become separate passive sources on an explicitly eligible owner hull.
+//! They never become trained skills or expert-system permissions.
 
 use super::Fit;
 use infinity_dogma::{chance_enabled, Key, Location, Node, EFFECT_CATEGORY_PASSIVE};
@@ -46,6 +49,7 @@ pub(crate) struct CharacterInputs {
     pub(crate) trained: Vec<Skill>,
     pub(crate) installations: Vec<Installation>,
     pub(crate) brain: Vec<BrainInput>,
+    pub(crate) adaption: super::adaption::Inputs,
 }
 
 impl CharacterInputs {
@@ -83,7 +87,13 @@ impl Fit {
     /// monotone so stale publishes cannot resurrect expired deadlines.
     pub(crate) fn apply_character_inputs(&mut self, inputs: &CharacterInputs) {
         self.character_at = self.character_at.max(inputs.at);
+        let retained_adaption = self.character.as_ref()
+            .filter(|current| current.adaption.revision > inputs.adaption.revision)
+            .map(|current| current.adaption.clone());
         self.character = Some(inputs.clone());
+        if let Some(adaption) = retained_adaption {
+            if let Some(current) = self.character.as_mut() { current.adaption = adaption; }
+        }
         let at = self.character_at;
         self.rebuild_character_domain(at);
     }
@@ -111,7 +121,7 @@ impl Fit {
     /// retained rows, evaluated as of `at`. This is the same construction the
     /// cold loader used; only the evaluation time differs.
     pub(super) fn rebuild_character_domain(&mut self, at: i64) {
-        self.dogma.retain_nodes(|key, _| !matches!(key, Key::Char | Key::Skill(_) | Key::Implant(_) | Key::Booster(_)));
+        self.dogma.retain_nodes(|key, _| !matches!(key, Key::Char | Key::Skill(_) | Key::Adaption(_) | Key::Implant(_) | Key::Booster(_)));
         self.dogma.selected_effects.clear();
         self.dogma.passive_modifiers.clear();
         self.dogma.passive_by_attribute.clear();
@@ -129,6 +139,8 @@ impl Fit {
             self.dogma.insert_node(Key::Char, node(&self.dogma.sde, TYPE_CHARACTER, None, attributes));
         }
         let snapshot = infinity_service::skills::project_for_grade(&inputs.trained, &inputs.installations, &self.dogma.sde, inputs.clone_state, at);
+        let hull = self.dogma.ship_id.and_then(|_| self.dogma.source_type(Key::Ship));
+        let mut passive_sources = inputs.adaption.levels(hull);
         let mut skill_effects = Vec::new();
         for (type_id, entry) in snapshot.iter() {
             let rank = self.dogma.sde.types.get(type_id).and_then(|d| d.fit_attribute(ATTR_SKILL_TIME_CONSTANT)).unwrap_or(0.0);
@@ -141,14 +153,27 @@ impl Fit {
                 trained_points
             };
             self.dogma.insert_node(Key::Skill(type_id), node(&self.dogma.sde, type_id, Some(level), vec![(ATTR_SKILL_POINTS, points as f64)]));
-            if level <= 0 { continue; }
+            // The ordinary node remains the sole permission/SP authority.
+            // Only the passive source with the larger legal level is indexed.
+            if passive_sources.get(&type_id).is_none_or(|adaption| *adaption <= level) {
+                passive_sources.remove(&type_id);
+            }
+        }
+        for (&type_id, &level) in &passive_sources {
+            self.dogma.insert_node(Key::Adaption(type_id), node(&self.dogma.sde, type_id, Some(level), Vec::new()));
+        }
+        let sources = snapshot.iter().filter_map(|(type_id, entry)| {
+            (entry.effective_level() > 0 && !passive_sources.contains_key(&type_id))
+                .then_some((Key::Skill(type_id), type_id))
+        }).chain(passive_sources.keys().map(|&type_id| (Key::Adaption(type_id), type_id)));
+        for (source, type_id) in sources {
             if let Some(data) = self.dogma.sde.types.get(type_id) {
                 for effect_entry in data.effects() {
                     if effect_entry.effect_id == EFFECT_SKILL { continue; }
                     if self.dogma.sde.dogma.effect(effect_entry.effect_id).is_some_and(|effect|
                         effect.effect_category.unwrap_or(0) == EFFECT_CATEGORY_PASSIVE
-                        && chance_enabled(&self.dogma.selected_effects, Key::Skill(type_id), data, effect)) {
-                        skill_effects.push((type_id, effect_entry.effect_id));
+                        && chance_enabled(&self.dogma.selected_effects, source, data, effect)) {
+                        skill_effects.push((source, effect_entry.effect_id));
                     }
                 }
             }
@@ -168,11 +193,11 @@ impl Fit {
             }
         }
         skill_effects.sort_unstable();
-        for (id, effect_id) in skill_effects {
+        for (source, effect_id) in skill_effects {
             let Some(effect) = self.dogma.sde.dogma.effect(effect_id) else { continue };
             for (position, modifier) in effect.modifiers().iter().enumerate() {
                 self.dogma.passive_by_attribute.entry(modifier.modified).or_default().push(self.dogma.passive_modifiers.len());
-                self.dogma.passive_modifiers.push((Key::Skill(id), effect_id, position));
+                self.dogma.passive_modifiers.push((source, effect_id, position));
             }
         }
         self.rebuild_dynamic_items();

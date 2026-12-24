@@ -1,9 +1,32 @@
-//! Immutable historical resource context. Runtime Lua serialization remains with the consumer.
+//! Immutable historical resource context, including unknown archived provenance.
+//! Runtime Lua serialization remains with the consumer; natural eligibility never
+//! promotes an unknown or administrative counterparty into a natural source.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum FactOrigin { Natural, Gm, Qa }
+pub enum FactOrigin { Natural, Gm, Qa, Unknown }
 impl FactOrigin {
     pub fn as_str(self) -> &'static str {
-        match self { Self::Natural => "natural", Self::Gm => "gm", Self::Qa => "qa" }
+        match self { Self::Natural => "natural", Self::Gm => "gm", Self::Qa => "qa", Self::Unknown => "unknown" }
+    }
+    /// A natural interaction requires both frozen sources to be natural.
+    /// Administrative provenance is never erased by a natural counterparty.
+    pub fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Gm, _) | (_, Self::Gm) => Self::Gm,
+            (Self::Qa, _) | (_, Self::Qa) => Self::Qa,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::Natural, Self::Natural) => Self::Natural,
+        }
+    }
+}
+
+impl std::str::FromStr for FactOrigin {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "natural" => Ok(Self::Natural), "gm" => Ok(Self::Gm),
+            "qa" => Ok(Self::Qa), "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid fact origin"),
+        }
     }
 }
 
@@ -16,7 +39,7 @@ pub struct FactContext {
 
 /// Historical cause of a loyalty-point mutation, retained in serialized resource facts.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum LoyaltyReason { MissionReward, GmAdjustment, StorePurchase, ChipExchange, DailyReward, DailyCompletion }
+pub enum LoyaltyReason { MissionReward, FactionWarfare, GmAdjustment, StorePurchase, ChipExchange, DailyReward, DailyCompletion }
 
 /// Historical daily-goal completion cause; serialized variant names are durable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -53,6 +76,14 @@ pub struct MissionCompletionDetails {
     pub agent_level: i32,
     pub agent_faction: i64,
     pub occurred_at: i64,
+    /// Acceptance occurrence, scoped by character, issuing agent and mission template.
+    /// Missing historical fields remain unknown rather than becoming natural facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<FactContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_security: Option<bool>,
 }
 
 /// Classification of the existing exploration instance's successful terminal.

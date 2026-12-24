@@ -1,7 +1,7 @@
-//! Owner and war-opponent lookup for `lookupSvc`, used by corporation invitations,
-//! `searchOld.py`, `pcownerpickerdialog.py` and `war_cso.py`.
-//! Searches active game owners and startup SDE NPC owners; structures and aggressive
-//! war permits are not supported.
+//! Owner and location lookup for `lookupSvc`, used by corporation invitations,
+//! `searchOld.py`, the wallet recipient picker, `pcownerpickerdialog.py` and `war_cso.py`.
+//! Searches active game owners and startup SDE names; structures and aggressive
+//! war permits are not supported. Location lookup never queries the database.
 
 use infinity_core::{consts::{TYPE_ALLIANCE, TYPE_CHARACTER, TYPE_CORPORATION, TYPE_FACTION}, messages};
 use infinity_storage::{dao, Executor};
@@ -12,9 +12,14 @@ use std::collections::HashSet;
 
 pub async fn dispatch(db: &(impl Executor + ?Sized), sde: &Sde, call: &Call<'_>) -> Option<CallResult> {
     if call.service != "lookupSvc" { return None; }
+    if matches!(call.method, "LookupNoneNPCAccountOwners" | "LookupKnownLocationsByGroup")
+        && !matches!(call.kwargs, Value::None) && !matches!(call.kwargs, Value::Dict(entries) if entries.is_empty()) {
+        return Some(Err(notify_error(messages::lookup::INVALID)));
+    }
     match call.method {
         "LookupWarableCorporationsOrAlliances" => Some(war_lookup(db, call).await),
-        "LookupEvePlayerCharacters" | "LookupOwners" | "LookupPCOwners" => Some(owner_lookup(db, sde, call).await),
+        "LookupEvePlayerCharacters" | "LookupOwners" | "LookupPCOwners" | "LookupNoneNPCAccountOwners" => Some(owner_lookup(db, sde, call).await),
+        "LookupKnownLocationsByGroup" => Some(location_lookup(sde, call)),
         _ => None,
     }
 }
@@ -55,7 +60,11 @@ async fn owner_lookup(db: &(impl Executor + ?Sized), sde: &Sde, call: &Call<'_>)
     }
     let mut owners: Vec<(i64, String, i64)> = characters.into_iter().map(|r| (r.id, r.name, i64::from(TYPE_CHARACTER))).collect();
     owners.extend(dao::corporations::wars::search(db, text, exact).await.map_err(db_err)?.into_iter().map(|r| (r.id, r.name, TYPE_CORPORATION)));
-    owners.extend(dao::alliances::wars::search(db, text, exact).await.map_err(db_err)?.into_iter().map(|r| (r.id, r.name, TYPE_ALLIANCE)));
+    if call.method != "LookupNoneNPCAccountOwners" {
+        owners.extend(dao::alliances::wars::search(db, text, exact).await.map_err(db_err)?.into_iter().map(|r| (r.id, r.name, TYPE_ALLIANCE)));
+    } else {
+        owners.retain(|(id, _, _)| sde.characters.npc_character(*id).is_none() && sde.npc_corporations.get(*id).is_none());
+    }
     if call.method == "LookupOwners" {
         let needle = text.to_lowercase();
         let matches = |name: &str| { let name = name.to_lowercase(); if exact { name == needle } else { name.contains(&needle) } };
@@ -78,3 +87,39 @@ async fn owner_lookup(db: &(impl Executor + ?Sized), sde: &Sde, call: &Call<'_>)
     })))
 }
 
+
+/// `appConst.groupRegion` and `appConst.groupConstellation`, also their inventory type IDs.
+const GROUP_REGION: i64 = 3;
+const GROUP_CONSTELLATION: i64 = 4;
+
+fn location_lookup(sde: &Sde, call: &Call<'_>) -> CallResult {
+    let [Value::Int(group), text] = call.args else { return Err(notify_error(messages::lookup::INVALID)); };
+    let text = text.as_text().ok_or_else(|| notify_error(messages::lookup::INVALID))?;
+    let text = text.trim();
+    if text.is_empty() { return Ok(Value::list([])); }
+    let needle = infinity_sde::localization::normalize_search_name(text);
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    for (id, name) in sde.map.names().filter(|(_, name)| name.contains(&needle)) {
+        let type_id = match *group {
+            GROUP_REGION if sde.map.region(id).is_some() => GROUP_REGION,
+            GROUP_CONSTELLATION if sde.map.constellation(id).is_some() => GROUP_CONSTELLATION,
+            infinity_core::consts::GROUP_SOLAR_SYSTEM if sde.map.system(id).is_some() => i64::from(infinity_core::consts::TYPE_SOLAR_SYSTEM),
+            infinity_core::consts::GROUP_STATION => {
+                let Some(type_id) = sde.map.station(id).and_then(|station| station.type_id) else { continue };
+                type_id
+            }
+            _ => {
+                let Some(celestial) = sde.map.celestial(id).filter(|celestial| celestial.group_id == Some(*group)) else { continue };
+                let Some(type_id) = celestial.type_id else { continue };
+                type_id
+            }
+        };
+        if seen.insert(id) { rows.push((id, name, type_id)); }
+    }
+    rows.sort_unstable_by_key(|row| row.0);
+    Ok(Value::list(rows.into_iter().map(|(id, name, type_id)| keyval([
+        ("itemID", Value::Int(id)), ("itemName", Value::unicode(name)),
+        ("typeID", Value::Int(type_id)), ("groupID", Value::Int(*group)),
+    ]))))
+}

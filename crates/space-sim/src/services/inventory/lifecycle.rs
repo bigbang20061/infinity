@@ -288,7 +288,9 @@ pub(in crate::services) async fn verify_closure<'tx>(
         return Err(refuse());
     }
     for item in &items {
-        if Some(item.item_id) == prepared.active_ship { return Err(refuse()); }
+        if Some(item.item_id) == prepared.active_ship || super::access::structure_root(sde, item) {
+            return Err(refuse());
+        }
         // A hidden internal-modifier item may leave only inside its hull's
         // closure; it is never an explicitly selected destruction root.
         if prepared.roots.contains(&item.item_id) && is_internal_modifier_flag(item.flag_id) {

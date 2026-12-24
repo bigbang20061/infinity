@@ -77,6 +77,9 @@ async fn read_admission(c: &Client, id: i64, mut admission: ReadAdmission, metad
         admission.item = load_items(&c.db, &c.sde, ItemQuery::Id(id)).await.map_err(db_err)?.into_iter().next();
     }
     if let Some(item) = &admission.item {
+        if super::access::structure_root(&c.sde, item) {
+            return Err(notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION));
+        }
         // Root metadata admission never grants access to an individual hold.
         if !admission.office && (metadata || !physical_container(item)) {
             metadata_access(c, item).await?;
@@ -133,6 +136,11 @@ async fn list(c: &Client, container: &Container, flags: Option<Vec<i64>>, admiss
             };
             items = crate::space::combat::cargo::effective(&c.world, c.session.int("solarsystemid").filter(|_| c.session.int("stationid").is_none()), items).await?;
             let parent = admission.item.as_ref();
+            if parent.is_some_and(|row| row.type_id == infinity_sde::planetary::TYPE_LAUNCH_CONTAINER) {
+                let system = c.session.int("solarsystemid").filter(|_| c.session.int("stationid").is_none())
+                    .ok_or_else(|| notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION))?;
+                crate::space::planetary_launch::access(&c.db, *item_id, me, system).await?;
+            }
             if parent.is_none() && c.sde.map.celestial(*item_id).is_none()
                 && Some(*item_id) != c.session.int("charid") && !admission.office {
                 return Err(notify_error(messages::ITEM_NOT_AT_ORIGINAL_LOCATION));
@@ -395,13 +403,17 @@ async fn capacity(c: &Client, container: &Container, flag: i32, admission: &Read
 }
 /// Calls on a bound inventory.
 pub(super) async fn inventory(c: &mut Client, call: &Call<'_>) -> CallResult {
-    // PI has no item or wallet path until colony commodity transfers are modelled.
-    if call.method == "ImportExportWithPlanet" {
-        return Err(notify_error(messages::skyhooks::PI_UNAVAILABLE));
-    }
+
     let Some(container) = container_of(call.bind_params) else {
         return Err(CallError::Internal(anyhow::anyhow!("bad inventory bind params {:?}", call.bind_params)));
     };
+    if let Container::Item(id) = &container {
+        if call.method == "ImportExportWithPlanet" {
+            return crate::services::customs::exchange::run(c, call, *id).await;
+        }
+        if let Some(reply) = crate::services::customs::bays::inventory(c, call, *id).await { return reply; }
+        if let Some(reply) = crate::services::starbases::inventory(c, call, *id).await { return reply; }
+    }
     if matches!(call.method, "Add" | "MultiAdd")
         && call.kwargs.get("flag").and_then(Value::as_int) == Some(i64::from(infinity_core::consts::FLAG_CORP_GOAL_DELIVERIES)) {
         return super::project_deliveries::deposit_at(c, call, &container, infinity_core::time::filetime_now()).await;

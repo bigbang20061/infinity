@@ -4,6 +4,7 @@ pub(crate) mod tubes;
 pub(crate) mod resources;
 pub(crate) mod movement;
 pub(crate) mod abilities;
+mod field;
 pub(crate) enum SquadronPlacement { #[cfg(all(test, any(feature = "tests-combat", feature = "tests-space")))] ExistingPersistent, FreshPersistent }
 pub(crate) struct SquadronAdmission { pub(crate) item: i64, pub(crate) membership: u64 }
 pub(crate) struct SquadronReceipt { pub(crate) item: i64, pub(crate) membership: u64, pub(crate) installation: u64 }
@@ -74,6 +75,7 @@ pub(crate) fn install(system: &mut super::System, slot: &mut InstallSlot) -> Res
         return Err(InstallRefusal::MembershipUnavailable);
     }
     assert!(system.bind_control(id, controller.0, controller.1), "fighter control binding failed after admission");
+    system.refresh_force_field(id);
     let token = system.capture_ball(id).expect("fighter ball missing after admission");
     let control = system.control_snapshot(id).expect("fighter control missing after admission");
     slot.installed = Some(InstallReceipt { item: receipt.item, membership: receipt.membership, installation: receipt.installation, token, control, identity: prepared.identity });
@@ -170,6 +172,7 @@ pub(crate) fn apply_abandon(system: &mut super::System, ship: i64, token: u64, m
     system.fighter_recall.remove(&ship);
     if !system.cancel_combat_transition(ship, token, membership) { return false; }
     system.lose_control(ship);
+    system.refresh_force_field(ship);
     system.command(ship, move |ball, stamp, _| { ball.stop(); vec![super::event(stamp, "Stop", vec![marshal::Value::Int(ship)])] });
     true
 }
@@ -206,6 +209,7 @@ pub(crate) fn apply_controller_loss(
         record.fit.strip_to_own_drone(id);
         record.fit_revision = record.fit_revision.saturating_add(1);
         system.lose_control(id);
+        system.refresh_force_field(id);
         system.fighter_recall.remove(&id);
         system.rebase_fitted_outputs(id);
         system.command(id, move |ball, stamp, _| {

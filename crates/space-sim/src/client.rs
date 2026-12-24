@@ -501,6 +501,11 @@ impl Client {
             binding.abort_safe_logoff(crate::space::safe_logoff::Reason::Manual);
         }
         let system = self.session.int("solarsystemid");
+        if self.safe_logoff_completion.is_none()
+            && crate::space::disconnect_warp::retain(identity, self.login.user_id, self.session.sid,
+                &self.world, &self.chat, self.login.client_id).await.map_err(|error| anyhow::anyhow!("{error:?}"))? {
+            return Ok(());
+        }
         let client_id = self.login.client_id;
         let world = std::sync::Arc::downgrade(&self.world);
         presence::leave(&identity, Some(self.login.user_id), &self.db, &self.world, &self.chat, &self.sde, system, Some(self.session.sid),

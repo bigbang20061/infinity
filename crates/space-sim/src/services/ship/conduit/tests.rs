@@ -8,6 +8,7 @@ use infinity_core::consts::{CATEGORY_SHIP, FLAG_CARGO, FLAG_FITTING_FIRST, dogma
 use infinity_service::call::Call;
 use infinity_wire::{conn::Conn, macho::{Packet, Address, cmd}};
 use std::sync::Arc;
+use crate::services::tests::fixture::connected_owner::{connect, start};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Outcome { Success, Busy, Fuel, Cancel, Zero, CarrierSuccess, CarrierFuel }
@@ -16,45 +17,6 @@ async fn fleet_call(c: &mut Client, fleet: Option<i64>, method: &str, args: &[Va
     let bind = fleet.map(Value::Int);
     fleets::dispatch(c, &Call { request: None, service: "fleetObjectHandler", method, args, kwargs: &Value::None,
         bound: fleet.is_some(), bind_params: bind.as_ref() }).await.unwrap().unwrap()
-}
-async fn connect(db: &crate::db::Db, sde: &Arc<infinity_sde::Sde>, world: &Arc<space::World>, f: &fixture::ShipFixture, system: i64) -> (Client, Conn) {
-    let (constellation, region) = super::super::ancestry(sde, system).unwrap();
-    infinity_storage::dao::characters::ship::location(db, f.character, system, constellation, region).await.unwrap();
-    let login = crate::handshake::Login { user_id: f.account, user_name: "conduit".into(), role: 0,
-        client_id: f.account, session_id: f.account, language_id: "EN".into() };
-    let (_listener, peer, mut client) = crate::services::tests::connected_client(db.clone(), sde.clone(), world.clone(), Arc::new(infinity_config::Config::default()), login).await;
-    client.session.apply(vec![("userid", Value::Int(f.account)), ("charid", Value::Int(f.character)), ("corpid", Value::Int(1)),
-        ("shipid", Value::Int(f.ship)), ("solarsystemid", Value::Int(system)), ("solarsystemid2", Value::Int(system)),
-        ("constellationid", Value::Int(constellation)), ("regionid", Value::Int(region))]);
-    world.register_pilot(f.character, client.notify_tx.clone());
-    world.set_online_session(f.character, OnlineSession::from_session(&client.session));
-    let addr = peer.peer_addr().unwrap();
-    (client, Conn::new(peer, addr))
-}
-async fn start(client: Client) -> (oneshot::Sender<()>, oneshot::Receiver<()>, tokio::task::JoinHandle<anyhow::Result<()>>) {
-    let account = client.login.user_id;
-    let mut registration = crate::live_sessions::register(account, false).unwrap();
-    registration.wait_for_predecessor().await;
-    let mut caller = registration.caller_guard();
-    let mut completed = registration.failure_target(&caller);
-    caller.disarm();
-    let run = client.run(registration);
-    let (cancel, cancelled) = oneshot::channel();
-    let (dropped, dropped_receipt) = oneshot::channel();
-    let task = tokio::spawn(async move {
-        let mut run = Box::pin(run);
-        tokio::select! {
-            result = &mut run => result,
-            _ = cancelled => {
-                drop(run);
-                let _ = dropped.send(());
-                let (leave, _) = completed.completed().await.expect("original cleanup owner lost");
-                assert!(leave, "cleanup must checkpoint the original Client at its final location");
-                Ok(())
-            }
-        }
-    });
-    (cancel, dropped_receipt, task)
 }
 async fn bound_request(peer: &mut Conn, account: i64, system: i64, method: &str, args: Vec<Value>, id: i64) -> Address {
     let address = Address::Client { client_id: account, call_id: Value::Int(id), service: None };
@@ -105,7 +67,7 @@ async fn scenario(industrial: bool, outcome: Outcome) {
         let g = sde.map.stargate(c.item_id)?;
         let (a, b) = (g.solar_system_id?, g.dest_solar_system_id?);
         let (x, y) = (sde.map.system(a)?, sde.map.system(b)?);
-        let distance = space::dist([x.x?, x.y?, x.z?], [y.x?, y.y?, y.z?]) / 9_460_730_472_580_800.0;
+        let distance = space::dist([x.x?, x.y?, x.z?], [y.x?, y.y?, y.z?]) / infinity_core::consts::random_jump::METERS_PER_LIGHT_YEAR;
         (a != b && legal(a) && legal(b) && distance > 0.0 && distance < sde.types.attribute(hull, ATTR_JUMP_RANGE)?
             && distance * sde.types.attribute(hull, ATTR_CONDUIT_FUEL_AMOUNT)? > 2.0
             && (0.01..0.99).contains(&(distance * sde.types.attribute(hull, ATTR_CONDUIT_FUEL_AMOUNT)?).fract())).then_some((a, b, distance))

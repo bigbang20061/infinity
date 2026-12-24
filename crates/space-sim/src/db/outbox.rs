@@ -64,10 +64,13 @@ pub(crate) enum Notification {
     Sender { sender: NotifyTx, event: String, args: Vec<Value> },
     Gateway(crate::gateway::notices::GatewayNotice),
     Sovereignty(crate::services::sovereignty::CommittedPublication),
+    StructureAccess(crate::services::structures::AccessChange),
+    CorporationFaction { corporation: i64, faction: Option<i64> },
     ShipCosmetics(crate::space::ship_cosmetics::CommittedSkin),
     SovUpgrades(crate::services::sov_upgrades::model::UpgradeEffectsSnapshot),
     PersistentDebris { world: std::sync::Arc<World>, system:i64, root:i64 },
     MercenaryDen(infinity_storage::dao::mercenary_dens::Row,std::sync::Arc<crate::lua::content::mercenary_dens::Policy>),
+    Ess(infinity_storage::dao::ess::systems::Row),
 }
 
 impl<E> Outbox<E> {
@@ -87,6 +90,12 @@ impl<E> Outbox<E> {
         self.entries.push(Entry::Notification(Notification::ShipCosmetics(change)));
     }
     pub(crate) fn sovereignty(&mut self, publication: crate::services::sovereignty::CommittedPublication) { self.entries.push(Entry::Notification(Notification::Sovereignty(publication))); }
+    pub(crate) fn structure_access(&mut self, change: crate::services::structures::AccessChange) {
+        self.entries.push(Entry::Notification(Notification::StructureAccess(change)));
+    }
+    pub(crate) fn corporation_faction(&mut self, corporation: i64, faction: Option<i64>) {
+        self.entries.push(Entry::Notification(Notification::CorporationFaction { corporation, faction }));
+    }
     pub(crate) fn sov_upgrades(&mut self, snapshot: crate::services::sov_upgrades::model::UpgradeEffectsSnapshot) {
         self.entries.push(Entry::Notification(Notification::SovUpgrades(snapshot)));
     }
@@ -95,6 +104,9 @@ impl<E> Outbox<E> {
     }
     pub(crate) fn mercenary_den(&mut self,row:infinity_storage::dao::mercenary_dens::Row,policy:std::sync::Arc<crate::lua::content::mercenary_dens::Policy>) {
         self.entries.push(Entry::Notification(Notification::MercenaryDen(row,policy)));
+    }
+    pub(crate) fn ess(&mut self, row: infinity_storage::dao::ess::systems::Row) {
+        self.entries.push(Entry::Notification(Notification::Ess(row)));
     }
     pub fn event(&mut self, event: GameEvent) {
         self.entries.push(Entry::Event { event, occurred_at: infinity_core::time::filetime_now(), source_key: None, source_ordinal: None });
@@ -185,6 +197,8 @@ impl<E: Send> infinity_economy::plex_vault::PlexNotices for Outbox<E> {
 
 fn subject(event: &GameEvent) -> Option<i64> {
     match event {
+        GameEvent::FactionWarfareComplexCaptured { .. } | GameEvent::FactionWarfareComplexDefended { .. }
+        | GameEvent::FactionWarfareMostDamageKill { .. } => crate::lua::events::facwar::subject(event),
         GameEvent::CharacterSelected { char_id, .. } | GameEvent::CharacterLoggedOff { char_id, .. }
         | GameEvent::Undocked { char_id, .. } | GameEvent::Docked { char_id, .. }
         | GameEvent::Jumped { char_id, .. } | GameEvent::ShipLost { char_id, .. }
@@ -236,13 +250,18 @@ impl<E: Prepare> Prepare for Outbox<E> {
                         if (crate::lua::events::combat::kind(event).is_some() || crate::lua::events::goals::kind(event).is_some()) && (source_key.is_none() || source_ordinal.is_none()) {
                             return Err(PrepareError::Progress(anyhow::anyhow!("canonical event requires a source and ordinal")));
                         }
+                        if let Some(expected) = crate::lua::events::facwar::source_key(event) {
+                            if source_key.as_deref() != Some(expected.as_str()) || *source_ordinal != Some(0) {
+                                return Err(PrepareError::Progress(anyhow::anyhow!("invalid faction warfare source identity")));
+                            }
+                        }
                         let (invocation, current) = context.next_source()?;
                         let (namespace, key) = match source_key.take() {
                             Some(key) => ("business".to_owned(), key),
                             None => (invocation, current.to_string()),
                         };
                         *source_key = Some(key.clone());
-                        let (event_time, fact_context, origin) = match event.resource_metadata().or_else(|| crate::lua::events::combat::metadata(event)).or_else(|| crate::lua::events::goals::metadata(event)).or_else(|| crate::lua::events::movement::metadata(event)).or_else(|| crate::lua::events::achievements::metadata(event)) {
+                        let (event_time, fact_context, origin) = match event.resource_metadata().or_else(|| crate::lua::events::combat::metadata(event)).or_else(|| crate::lua::events::goals::metadata(event)).or_else(|| crate::lua::events::movement::metadata(event)).or_else(|| crate::lua::events::achievements::metadata(event)).or_else(|| crate::lua::events::facwar::metadata(event)) {
                             Some((time, fact)) => (time, serde_json::to_string(fact).map_err(|e| PrepareError::Progress(e.into()))?, fact.origin.as_str()),
                             None => (crate::lua::events::operations::occurred_at(event).unwrap_or(*occurred_at), DEFAULT_CONTEXT.to_owned(), DEFAULT_ORIGIN),
                         };
@@ -298,7 +317,10 @@ impl Notification {
             Self::Sender { sender, event, args } => { if sender.send((event, args)).is_err() { tracing::warn!(target: "infinity_server::db::outbox", "postcommit notification sender closed"); } }
             Self::Gateway(notice) => world.notice_hub().dispatch(notice, |id| world.online_session(id)),
             Self::Sovereignty(publication) => crate::space::sovereignty::publish(world, publication),
+            Self::StructureAccess(change) => change.publish(world),
+            Self::CorporationFaction { corporation, faction } => crate::services::crimewatch::law::publish_corporation_faction(world, corporation, faction),
             Self::ShipCosmetics(change) => crate::space::ship_cosmetics::publish(world, change),
+            Self::Ess(row) => crate::services::ess::notifications::publish(world, row),
             Self::SovUpgrades(snapshot) => {
                 crate::space::upgrade_effects::queue(world, snapshot);
                 crate::scheduler::wake();

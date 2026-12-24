@@ -26,4 +26,15 @@ fn radius_includes_boundary_and_own_unpiloted_balls_but_not_source() {
     assert!(victims(&system, 1, [0.0; 3], f64::NAN).is_empty());
 }
 
+#[test]
+fn field_ball_does_not_absorb_or_redirect_area_damage() {
+    crate::tests::init_config();
+    let mut system = System::new(1, Arc::default(), 0);
+    let mut field = ball(2, 5.0, None);
+    field.type_id = 16103;
+    system.insert(field);
+    system.insert(ball(3, 5.0, None));
+    assert_eq!(victims(&system, 1, [0.0; 3], 10.0), vec![(3, None, None, false, None)]);
+}
+
 mod npc;

@@ -188,7 +188,7 @@ async fn persistent_damage_repair_guard_and_death() {
     let progress_ids = db.transaction(|tx, _: &mut ()| {
         let entities = entities.clone();
         Box::pin(async move {
-        let progress_ids = crate::services::tests::fixture::cleanup_entity_progress(tx, &entities).await?;
+        let progress_ids = crate::services::tests::fixture::progress::cleanup_entity_progress(tx, &entities).await?;
         crate::services::tests::fixture::cleanup_recovery(tx, owner).await?;
         tx.execute("DELETE FROM game.map_events WHERE source=$1 AND source_id=$2", &[&(infinity_storage::dao::map_telemetry::EventSource::UnpilotedShip as i16), &ship]).await?;
         tx.execute("DELETE FROM game.pending_reloads WHERE ship_id = $1", &[&ship]).await?;

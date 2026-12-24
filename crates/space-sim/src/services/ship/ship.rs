@@ -8,7 +8,7 @@
 //! publication core, using the final destination without an Undocked event.
 //! Ordinary departures validate all four visible strategic-cruiser subsystems
 //! against actual fitted rows, sharing CheckEnoughSubSystemToUndock admission.
-//! Upwell undocking, structure `LeaveShip` and POS `SetShipPassword` are unsupported.
+//! Upwell undocking and structure `LeaveShip` are unsupported.
 //! Crate fitting metadata uses the validated authored catalogue.
 use super::*;
 
@@ -162,7 +162,7 @@ pub(super) async fn dispatch(c: &mut Client, call: &Call<'_>) -> Option<CallResu
         "GetDirtTimestamp" => Some(super::cleaning::get(c, call).await),
         "ResetDirtTimestamp" => Some(super::cleaning::reset(c, call).await),
         "LeaveShip" => Some(Err(infinity_service::call::notify_error(infinity_core::messages::ship::LEAVE_UNAVAILABLE))),
-        "SetShipPassword" => Some(Err(infinity_service::call::notify_error(infinity_core::messages::ship::PASSWORD_UNAVAILABLE))),
+        "SetShipPassword" => Some(crate::services::starbases::field::set_ship_password(c, call).await),
         "GetShipFittingInfo" => Some(infinity_economy::crates::special::metadata(&c.sde, call, true)),
         "GetShipConfiguration" => Some(super::configuration::get(c, call).await),
         "ConfigureShip" => Some(super::configuration::configure(c, call).await),
@@ -187,6 +187,24 @@ pub(super) async fn dispatch(c: &mut Client, call: &Call<'_>) -> Option<CallResu
             if matches!(destination_flag, infinity_core::consts::FLAG_CARGO | infinity_core::consts::FLAG_FLEET_HANGAR) {
                 match infinity_storage::dao::items::inventory::type_id(&c.db, item).await {
                     Ok(Some(kind)) => {
+                        if c.sde.structures.get(kind).is_some() {
+                            if call.method == "Scoop" && call.args.len() == 1 {
+                                if let Some(reply) = crate::services::structures::deployment::scoop(c, item).await {
+                                    return Some(reply);
+                                }
+                            }
+                            return Some(Err(infinity_service::call::notify_error(infinity_core::messages::ITEM_NOT_AT_ORIGINAL_LOCATION)));
+                        }
+                        if kind == infinity_storage::dao::customs::GANTRY && call.method == "Scoop" {
+                            return crate::services::customs::scoop(c, item).await;
+                        }
+                        if c.sde.types.get(kind).and_then(|ty| ty.group_id) == Some(infinity_core::consts::GROUP_CONTROL_TOWER)
+                            || crate::services::starbases::facilities::released(&c.sde, kind) {
+                            if call.method == "Scoop" {
+                                if let Some(reply) = crate::services::starbases::scoop(c, item).await { return Some(reply); }
+                            }
+                            return Some(Err(infinity_service::call::notify_error(infinity_core::messages::ITEM_NOT_AT_ORIGINAL_LOCATION)));
+                        }
                         if c.sde.types.get(kind).and_then(|ty| ty.group_id) == Some(infinity_core::consts::GROUP_BIOMASS) {
                             return Some(super::corpse::scoop(&Identity::from_session(&c.session), &c.db, &c.world, &c.sde, item, destination_flag).await.map(|()| Value::None));
                         }

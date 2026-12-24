@@ -61,7 +61,7 @@ impl From<CombatSource> for SourceKey {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Kind { Damage, RemoteRepair }
+enum Kind { Damage, RemoteRepair, Effect(crate::lua::events::combat::CombatActionKind) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct AggregateKey {
     kind: Kind, source: SourceKey, target: CombatEntity, layer: HpLayer,

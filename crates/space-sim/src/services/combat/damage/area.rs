@@ -39,7 +39,7 @@ pub(crate) fn apply_area_damage_in_actor(
     let ship = facts.entity.item_id;
     let attacker = facts.actual_actor_character;
     let mut completion = AreaCompletion { attempt_finished: false, fatal: None, receipts: Vec::new(), first_error: None };
-    if !valid_source {
+    if !valid_source || s.force_field_protected(ship) {
         victims.clear();
         return completion;
     }
@@ -62,9 +62,11 @@ pub(crate) fn apply_area_damage_in_actor(
             infinity_core::consts::dogma::mining::ATTR_DAMAGE_CLOUD_TYPE)) == Some(f64::from(weapon));
     victims.sort_unstable_by_key(|entry| entry.0);
     let mut targets = Vec::with_capacity(victims.len());
+    let mut starbases = Vec::new();
     let mut projectiles = Vec::new();
     for (target, pilot, membership, illegal, report) in victims.iter_mut() {
         let (target, pilot, membership, illegal) = (*target, *pilot, *membership, *illegal);
+        if s.force_field_blocks(ship, target) { *report = None; continue; }
         if s.projectile_damageable(target) {
             let base = match application {
                 DamageApplication::Fixed(raw) => raw,
@@ -109,6 +111,10 @@ pub(crate) fn apply_area_damage_in_actor(
         let source = DamageSource { attacker_id: attacker, attacker_ball_id: Some(ship),
             source_ship_id: Some(ship), source_ship_type: Some(facts.entity.type_id),
             weapon_type_id: Some(weapon), facts: Some(facts), force_origin: None, illegal };
+        if s.starbase_target(target) {
+            starbases.push((target, raw, source));
+            continue;
+        }
         match s.plan_area_damage(target, raw, source, at) {
             Some(plan) => targets.push(plan),
             None if matches!(s.combat_phase(target), Some(crate::space::combat::CombatPhase::Live)) => {
@@ -143,6 +149,10 @@ pub(crate) fn apply_area_damage_in_actor(
             return completion;
         }
         Ok(true) => {}
+    }
+    // Do not enqueue durable tower hits until the common area attempt commits.
+    for (target, raw, source) in starbases {
+        s.starbase_damage(target, raw, false, &source, false);
     }
     for (target, projectile_raw) in projectiles { s.apply_projectile_damage(target, projectile_raw); }
     for target in &mut targets {

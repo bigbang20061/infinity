@@ -11,6 +11,16 @@ use infinity_service::{call::{CallError, db_err}, identity::Identity, items::loa
 use infinity_storage::dao::{characters::ship, items::{loading::ItemQuery, parent_locks::{LockRequest,LockStrength}}, skyhooks::{self,SkyhookRow}};
 use crate::{db::outbox::{Outbox,dispatch_world}, lua, space};
 use super::{authority::{self,refused}, model::Resources, production};
+use infinity_storage::dao::{customs,skyhooks::replacement};
+use crate::services::{crimewatch::law::LawCold,ship::balls::law_inputs};
+
+#[cfg(all(test,feature="tests-content"))]
+mod tests;
+
+fn eligible(row:&customs::Office,corp:i64,allowed:&[i32])->bool {
+    row.owner_id==corp && matches!(row.type_id,customs::POCO|customs::GANTRY)
+        && allowed.contains(&row.type_id) && row.state==customs::ANCHORED && row.due.is_none()
+}
 
 pub(crate) async fn deploy(resources: Resources, identity: Identity, source: i64, quantity: i64, behalf: Option<i64>) -> Result<i64, CallError> {
     if quantity != 1 || behalf != Some(identity.corp_id) { return Err(refused()); }
@@ -45,24 +55,45 @@ pub(crate) async fn deploy(resources: Resources, identity: Identity, source: i64
     let placed = space::add(planet.1,space::scale(direction,(radius+clearance+body_radius)/length));
     let silo_offset = resources.sde.graphic_locations.get(TYPE_SKYHOOK).iter()
         .find(|v|v.name.as_deref()==Some("siloPlacement")).ok_or_else(refused)?.position;
+    let mut offices=customs::system(&resources.db,system).await.map_err(db_err)?
+        .into_iter().filter(|r|r.planet_id==planet_id);
+    let old=offices.next();
+    if offices.next().is_some() || old.is_some_and(|r|!eligible(&r,current.corporation,&definition.replaces_types)) {
+        return Err(refused());
+    }
+    let old_id=old.map(|r|r.item_id);
+    let has_reagents=definitions.resources.planets.binary_search_by_key(&planet_id,|p|p.planet)
+        .ok().is_some_and(|i|!definitions.resources.planets[i].reagents.is_empty());
+    let cold=LawCold::acquire(&resources.world).await;
+    let law=law_inputs(&resources.world,current.corporation,TYPE_SKYHOOK,&cold).await?;
+    let silo_law=if has_reagents {Some(law_inputs(&resources.world,current.corporation,TYPE_REAGENT_SILO,&cold).await?)} else {None};
+    let armed = crate::services::combat::loaded::LoadedHolds::arm(&resources.world,&[(system,ship_id)],refused()).await?;
+    let _ship_guard = resources.world.lock_ship(ship_id).await;
+    let mut holds = crate::services::combat::loaded::LoadedHolds::lock(&resources.world,armed,refused()).await?;
+    let _gate=resources.world.orbital_gate(system).await;
+    let lease=std::sync::Arc::new(());
+    let reservation=std::sync::Arc::downgrade(&lease);
     let obstacle_sde=resources.sde.clone();
     let obstacle_rules=definition.clone();
     let planet_position=planet.1;
     let clear=resources.world.with(system,move |actor| {
-        actor.balls().all(|other| {
-            let Some(ty)=obstacle_sde.types.get(other.type_id) else {return true;};
+        if actor.sde().is_none() || actor.contains(source) {return false;}
+        let clear=actor.balls().all(|other| {
+            if Some(other.id)==old_id {return true;}
             let Some(other_position)=actor.sample_position(other.id) else {return false;};
-            if obstacle_rules.replaces_types.contains(&other.type_id)
-                &&space::dist(other_position,planet_position)<=radius+clearance+body_radius+f64::from(other.radius) {return false;}
+            let orbital=obstacle_rules.replaces_types.contains(&other.type_id)
+                || matches!(other.type_id,customs::INTERBUS|TYPE_SKYHOOK|TYPE_REAGENT_SILO);
+            if orbital && (space::dist(other_position,planet_position)<=radius+clearance+body_radius+f64::from(other.radius)
+                || space::dist(placed,other_position)-body_radius-f64::from(other.radius)<obstacle_rules.orbital_structures_m
+                || other.slim.iter().any(|(key,v)|*key=="planetID" && matches!(v,marshal::Value::Int(id) if *id==planet_id))) {return false;}
+            let Some(ty)=obstacle_sde.types.get(other.type_id) else {return true;};
             let gate_or_station=ty.group_id==Some(infinity_core::consts::GROUP_STARGATE)
                 ||ty.group_id.is_some_and(|group|i64::from(group)==infinity_core::consts::GROUP_STATION);
             !gate_or_station||space::dist(placed,other_position)-body_radius-f64::from(other.radius)>=obstacle_rules.stargates_stations_m
-        })
+        });
+        clear && actor.reserve_orbital(planet_id,old,reservation)
     }).await.unwrap_or(false);
     if !clear {return Err(refused());}
-    let armed = crate::services::combat::loaded::LoadedHolds::arm(&resources.world,&[(system,ship_id)],refused()).await?;
-    let _ship_guard = resources.world.lock_ship(ship_id).await;
-    let mut holds = crate::services::combat::loaded::LoadedHolds::lock(&resources.world,armed,refused()).await?;
     let settlement = holds.settlement();
     let now = filetime_now();
     let version = policy.version().to_owned();
@@ -75,9 +106,22 @@ pub(crate) async fn deploy(resources: Resources, identity: Identity, source: i64
             if !infinity_storage::dao::corporations::registry::lock_admission(tx,&current.alliance.into_iter().collect::<Vec<_>>(),&[current.corporation],&[identity.char_id]).await.map_err(db_err)? {return Err(refused());}
             authority::manage(tx,identity.char_id,current.corporation).await?;
             infinity_storage::dao::sovereignty::systems::lock(tx,system).await.map_err(db_err)?;
-            if skyhooks::list(tx,Some(system),None).await.map_err(db_err)?.iter().any(|row|row.planet_id==planet_id && row.state!="destroyed") { return Err(refused()); }
-            let requests = [LockRequest{item_id:ship_id,strength:LockStrength::Update},LockRequest{item_id:source,strength:LockStrength::Update}];
+            if let Some(id)=old_id {
+                if customs::lock(tx,id).await.map_err(db_err)?!=old {return Err(refused());}
+            }
+            if !replacement::matches(tx,planet_id,old_id).await.map_err(db_err)? {return Err(refused());}
+            let mut requests=vec![LockRequest{item_id:ship_id,strength:LockStrength::Update},LockRequest{item_id:source,strength:LockStrength::Update}];
+            if let Some(item_id)=old_id {requests.push(LockRequest{item_id,strength:LockStrength::Update});}
+            requests.sort_unstable_by_key(|r|r.item_id);
             let locks = infinity_service::items::custody::lock_items(tx,&sde,&requests,&[]).await?;
+            let inherited=if let Some(r)=old {
+                let root=load_items(tx,&sde,ItemQuery::Id(r.item_id)).await.map_err(db_err)?.into_iter().next().ok_or_else(refused)?;
+                if root.type_id!=r.type_id || root.owner_id!=r.owner_id || root.location_id!=system
+                    || root.flag_id!=0 || !root.singleton || root.quantity!=1 {return Err(refused());}
+                let settings=customs::optional_settings(tx,r.item_id).await.map_err(db_err)?;
+                if r.type_id==customs::POCO && settings.is_none() {return Err(refused());}
+                settings
+            } else {None};
             settlement.settle_in(tx,outbox).await?;
             settlement.refresh_cargo_on_commit(outbox);
             let item = load_items(tx,&sde,ItemQuery::Id(source)).await.map_err(db_err)?.into_iter().next().ok_or_else(refused)?;
@@ -85,30 +129,73 @@ pub(crate) async fn deploy(resources: Resources, identity: Identity, source: i64
             let item_id = if item.quantity>1 { crate::services::inventory::stacks::split_stack(tx,&sde,Some(&locks),&item,1,identity.char_id,ship_id,FLAG_CARGO,true).await? } else {source};
             let item = load_items(tx,&sde,ItemQuery::Id(item_id)).await.map_err(db_err)?.into_iter().next().ok_or_else(refused)?;
             if !infinity_storage::dao::items::sovereignty::place(tx,&item,system,current.corporation,placed).await.map_err(db_err)? {return Err(refused());}
-            let has_reagents = definitions.resources.planets.binary_search_by_key(&planet_id,|p|p.planet).ok().is_some_and(|i| !definitions.resources.planets[i].reagents.is_empty());
             let silo_id = if has_reagents { Some(infinity_storage::dao::items::creation::positioned(tx,TYPE_REAGENT_SILO,current.corporation,system,space::add(placed,silo_offset)).await.map_err(db_err)?) } else {None};
             let activation_at = Some(now+definition.activate_seconds*infinity_core::consts::FILETIME_SECOND);
             let row = SkyhookRow {item_id,silo_id,system_id:system,planet_id,corporation_id:current.corporation,alliance_id:current.alliance,take_acl:None,
                 active:false,state:"deploying".into(),revision:0,content_version:version,definitions_version:definitions.package_version(),settled_at:now,deployed_at:now,activation_at,
                 reinforced_until:None,repair_at:None,window_start:None,window_end:None,window_generation:0,window_announced:false,window_open:false,
                 link_character:None,link_ship:None,link_started:None,link_complete:None,link_alerts:0,shield:1.0,armor:1.0,hull:1.0,silo_shield:1.0,x:placed[0],y:placed[1],z:placed[2]};
-            skyhooks::insert(tx,&row).await.map_err(db_err)?;
-            let defaults=super::settings::defaults(item_id,&rules,None);
-            if !skyhooks::settings::save(tx,&defaults).await.map_err(db_err)? {return Err(refused());}
+            if let Some(r)=old {
+                if !replacement::replace(tx,&r,&row).await.map_err(db_err)? {return Err(refused());}
+            } else {
+                skyhooks::insert(tx,&row).await.map_err(db_err)?;
+            }
+            let mut settings=super::settings::defaults(item_id,&rules,None);
+            if let Some(v)=inherited {
+                settings.reinforce_hour=i64::from(v.hour);
+                settings.tax_rates=v.rates;
+                settings.standing=v.standing;
+                settings.allow_alliance=v.allow_alliance;
+                settings.allow_standings=v.allow_standings;
+            }
+            if !skyhooks::settings::save(tx,&settings).await.map_err(db_err)? {return Err(refused());}
+            if let Some(r)=old {
+                if r.type_id==customs::POCO {
+                    crate::services::customs::loss::move_private(tx,outbox,&sde,r.item_id,Some(item_id)).await?;
+                }
+                if !replacement::retire(tx,&r).await.map_err(db_err)? {return Err(refused());}
+            }
             super::deadlines::schedule(tx,&row).await?;
             let corporation=infinity_storage::dao::corporations::registry::corporation(tx,current.corporation).await.map_err(db_err)?.ok_or_else(refused)?;
             super::notices::event(tx,outbox,&sde,&row,super::notices::DEPLOYED,serde_json::json!({"timeLeft":activation_at.unwrap_or(now)-now,"ownerCorpName":corporation.name,"ownerCorpLinkData":["showinfo",infinity_core::consts::TYPE_CORPORATION,current.corporation]})).await?;
             super::notices::changed_with_definitions(tx,outbox,&row,false,&definitions).await?;
             let item = load_items(tx,&sde,ItemQuery::Id(item_id)).await.map_err(db_err)?.into_iter().next().ok_or_else(refused)?;
             outbox.notify_pilot(identity.char_id,"OnItemChange",vec![infinity_service::items::item_row(&item),marshal::Value::Dict(vec![]),marshal::Value::None]);
-            Ok(row)
+            let prepared=space::skyhooks::prepare(tx,&sde,row).await?;
+            Ok((item_id,prepared))
         })
-    },|row,outbox| async move {dispatch_world(row,outbox,&world)}).await;
-    if result.is_ok() { holds.commit(&resources.world,&[]).await; }
-    let row = result?;
-    super::recovery::publish(&resources,&row).await?;
+    },|(item_id,mut prepared),outbox| async move {
+        prepared.set_law(law,silo_law);
+        let projection=world.with(system,move |actor|prepared.publish(actor,old)).await;
+        let recovery=matches!(projection,Some(Err(_)));
+        if let Some(Err(error))=projection {
+            tracing::error!(system,item_id,?error,"recovering committed orbital projection");
+        }
+        dispatch_world((item_id,recovery),outbox,&world)
+    }).await;
+    let (item_id,recover)=result?;
+    drop(_gate);
+    drop(cold);
+    holds.commit(&resources.world,&[]).await;
     crate::scheduler::wake();
-    Ok(row.item_id)
+    if recover {
+        // The source is already consumed. Recover from the committed rows,
+        // never by retrying deployment or reporting a transaction refusal.
+        if let Some(r)=old {
+            if let Err(error)=resources.world.project_customs(r,true).await {
+                tracing::error!(item_id,?error,"failed to retire replaced orbital");
+                return Ok(item_id);
+            }
+        }
+        match skyhooks::read(&resources.db,item_id).await {
+            Ok(Some(row))=>if let Err(error)=super::recovery::publish(&resources,&row).await {
+                tracing::error!(item_id,?error,"failed to recover committed skyhook");
+            },
+            Ok(None)=>tracing::error!(item_id,"committed skyhook unavailable"),
+            Err(error)=>tracing::error!(item_id,?error,"committed skyhook read failed"),
+        }
+    }
+    Ok(item_id)
 }
 
 pub(crate) async fn anchor(resources: Resources, identity: Identity, item: i64, unanchor: bool) -> Result<(),CallError> {

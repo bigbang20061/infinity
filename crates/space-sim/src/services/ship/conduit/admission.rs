@@ -118,7 +118,8 @@ pub(super) async fn execute(c: &Client, source: i64, dest: i64, family: i32, cos
             Ok((transition, fresh, members))
         }).ok_or_else(refusal)?
     }).await.ok_or_else(refusal)??;
-    let plan = boarding::conduit::Plan { source, dest, ancestry, cloak_until: until, members, anchor, cost };
-    c.world.checkpoint_conduit(c.db.clone(), plan, transition, market, gates,
+    let plan = boarding::conduit::Plan { source, dest, ancestry, cloak_until: until, members, anchor,
+        cost: boarding::conduit::Cost::Conduit(cost) };
+    c.world.checkpoint_conduit(c.db.clone(), plan, transition, Some(market), gates,
         (source_admission, Some(destination_admission)), completion).await
 }

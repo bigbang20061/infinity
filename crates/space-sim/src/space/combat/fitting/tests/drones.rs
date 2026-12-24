@@ -1,7 +1,7 @@
 //! Owned-drone own-key publications against the real SDE: committed own
 //! override maxima pair with their current levels, a same-owner hull handoff
-//! publishes its own delta, and abandon emits final attributes before state
-//! and activity. Fixture training points use the canonical skill formula.
+//! publishes its own delta, and abandon publishes final attributes plus ordered
+//! scene state and activity. Fixture training points use the canonical skill formula.
 use crate::services::fit::Fit;
 use super::*;
 use infinity_storage::dao::skills::training::Skill;
@@ -92,23 +92,49 @@ async fn same_owner_selected_hull_handoff_publishes_own_delta() {
 async fn abandon_publishes_final_attributes_before_state_and_activity() {
     let (mut system, mut oracle, .., mut owner_rx, mut delegate_rx) = drone_fixture().await;
     assert_eq!(attr_batches(&mut owner_rx).len(), 1);
+    system.insert(hull());
+    let (scene_tx, mut scene_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (completed, mut done) = tokio::sync::oneshot::channel();
+    assert!(system.observe(2, 1, scene_tx, completed));
+    system.tick(1000);
+    assert_eq!(done.try_recv(), Ok(true));
+    crate::space::system::tests::events::initial_state(&mut scene_rx);
+    crate::space::system::tests::events::fleet_snapshot(&mut scene_rx);
+    let type_id = system.drone(5).unwrap().spec().type_id;
     oracle.strip_to_own_drone(5);
     let fit = &system.actor_combat[&5].fit;
     let expected: Vec<_> = oracle.fitting_changes(&fit.fitting_values(&fit.fitting_candidates(&oracle)))
         .into_iter().filter(|r| r.0 == Key::Drone(5)).collect();
     assert!(!expected.is_empty());
+    let damage_from = infinity_core::time::filetime_now();
     system.drone_abandoned(5);
-    let mut events = Vec::new();
-    while let Ok(event) = owner_rx.try_recv() {
-        events.push(event);
-    }
-    let position = |name| events.iter().position(|event| event.0 == name).unwrap();
-    let (attr, state, activity) = (position("OnModuleAttributeChanges"),
-        position("OnDroneStateChange"), position("OnDroneActivityChange"));
-    assert!(attr < state && state < activity);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    tx.send(events.swap_remove(attr)).unwrap();
-    assert_batch(&mut rx, 5, 2, Key::Drone(5), &expected);
+    // Attributes retain their ordinary publication channel; only state and
+    // activity share the scene channel, so no cross-channel arrival order is claimed.
+    assert_batch(&mut owner_rx, 5, 2, Key::Drone(5), &expected);
+    let damage_to = infinity_core::time::filetime_now();
+    let prefix = crate::space::system::tests::events::destiny(scene_rx.try_recv().unwrap());
+    assert_eq!(prefix.len(), 1, "one health rebase before deletion: {prefix:?}");
+    let parts = prefix[0].items().unwrap();
+    assert_eq!(parts[0], Value::Int(system.current_time()));
+    let call = parts[1].items().unwrap();
+    assert_eq!(call[0], Value::str("OnDamageStateChange"));
+    let args = call[1].items().unwrap();
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[0], Value::Int(5));
+    let time = args[1].items().unwrap()[0].items().unwrap()[2].as_int().unwrap();
+    assert!((damage_from..=damage_to).contains(&time));
+    let mut expected_damage = system.damage_state(5).unwrap();
+    let Value::Tuple(layers) = &mut expected_damage else { panic!("damage layers") };
+    let Value::Tuple(shield) = &mut layers[0] else { panic!("shield sample") };
+    shield[2] = Value::Int(time);
+    assert_eq!(args[1], expected_damage);
+    assert!(matches!(scene_rx.try_recv().unwrap(), crate::space::SceneDelivery::Notify {
+        event: "OnDroneStateChange", args
+    } if args == crate::services::effects::notify::drone_state(5, None, None, infinity_core::consts::DRONE_STATE_IDLE, type_id, None, None)));
+    assert!(matches!(scene_rx.try_recv().unwrap(), crate::space::SceneDelivery::Notify {
+        event: "OnDroneActivityChange", args
+    } if args == crate::services::effects::notify::drone_activity(5, None, None)));
+    assert!(scene_rx.try_recv().is_err());
     assert!(attr_batches(&mut delegate_rx).is_empty());
     system.drone_abandoned(5);
     assert!(attr_batches(&mut owner_rx).is_empty());

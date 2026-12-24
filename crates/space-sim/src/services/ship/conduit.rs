@@ -2,6 +2,8 @@
 //! Original request children retain their Clients through one owned cohort
 //! settlement. Resident SDE dogma, fleet consent and game jump timers authorize
 //! hull-native carrier and module-backed Conduits; structure conduits are unsupported.
+//! Filament arrivals reuse the owned transport and normal finish_jump without
+//! Conduit passenger notifications or jump-drive effects.
 use super::*;
 use infinity_core::{consts::dogma::{jump_drive::*, ATTR_CAPACITOR_CAPACITY, ATTR_RECHARGE_RATE}, session::OnlineSession, time::filetime_now};
 use infinity_storage::dao::{characters::jump_timers, items::loading::Item};
@@ -9,13 +11,21 @@ use crate::services::fleets;
 use tokio::sync::oneshot;
 mod admission;
 
+#[derive(Clone, Copy)]
+pub(crate) enum ArrivalKind {
+    Conduit,
+    Filament,
+}
+
 pub(crate) struct Arrival {
     pub character: i64, pub ship: i64, pub dest: i64,
     pub ancestry: (i64, i64), pub cloak_until: i64, pub anchor: i64,
+    pub kind: ArrivalKind,
 }
 impl Arrival {
     pub(crate) fn apply(self, c: &mut Client) {
         super::finish_jump(c, self.character, self.ship, self.dest, self.ancestry, self.cloak_until);
+        if matches!(self.kind, ArrivalKind::Filament) { return; }
         if self.character != self.anchor {
             c.notify("OnGroupJumpedPassenger", vec![Value::Int(self.anchor), Value::Int(self.dest)]);
         }

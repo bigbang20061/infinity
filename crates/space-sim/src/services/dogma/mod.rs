@@ -19,7 +19,7 @@
 pub(crate) mod brain;
 pub(in crate::services) mod info;
 pub(in crate::services) mod online;
-mod dogma_im;
+pub(in crate::services) mod dogma_im;
 
 use crate::client::Client;
 use infinity_service::call::{Call, CallResult};

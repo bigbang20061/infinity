@@ -165,12 +165,23 @@ async fn pulses_resample_range_survive_source_exit_and_refuse_unfunded_repeat() 
     fixture::position(&db, near.ship, system, [source.pos[0] + 1e6, 0.0, 0.0]).await.unwrap();
     fixture::position(&db, far.ship, system, [source.pos[0] + 40e6, 0.0, 0.0]).await.unwrap();
     for (f, offset) in [(&near, 1e6), (&far, 40e6)] {
-        fixture::admit(&db, &world, system, fixture::ball(f.ship, source.type_id, f.character, Some(f.character), source.pos[0] + offset)).await;
+        let mut ball = fixture::ball(f.ship, source.type_id, f.character, Some(f.character), source.pos[0] + offset);
+        ball.free = true;
+        fixture::admit(&db, &world, system, ball).await;
     }
     let result = crate::tests::catch_scenario(async {
         let (near_id, far_id) = (near.ship, far.ship);
         let name = fixture::effect_name(&sde, EFFECT_TITAN_EFFECT_GENERATOR);
-        fixture::dogma_call(&mut space.client, "Activate", &[Value::Int(module), Value::str(&name), Value::None, Value::Int(100)]).await.unwrap();
+        let args = [Value::Int(module), Value::str(&name), Value::None, Value::Int(100)];
+        let field = fixture::shield(&world, system, ship, 500.0).await;
+        let cap = groups_health::capacitor_snapshot(&db, &world, system, ship).await.unwrap().unwrap().level;
+        assert!(matches!(fixture::dogma_call(&mut space.client, "Activate", &args).await,
+            Err(infinity_service::call::CallError::User { .. })));
+        let refused_cap = groups_health::capacitor_snapshot(&db, &world, system, ship).await.unwrap().unwrap().level;
+        assert!((refused_cap - cap).abs() < 0.1);
+        assert!(!combat::state().active.contains_key(&module));
+        world.project_starbase(field, true).await.unwrap();
+        fixture::dogma_call(&mut space.client, "Activate", &args).await.unwrap();
         next_pulse(&mut space, ty, 2).await;
         let first = world.with(system, move |s| {
             assert!(s.runtime_collection_state(RuntimeReceiverKey::Ship(far_id)).is_empty());
@@ -189,8 +200,20 @@ async fn pulses_resample_range_survive_source_exit_and_refuse_unfunded_repeat() 
             assert_eq!(s.runtime_collection_state(RuntimeReceiverKey::Ship(near_id)), retained, "leaving range does not revoke the pulse");
             assert!(s.runtime_collection_state(RuntimeReceiverKey::Ship(far_id)).is_empty(), "entering range waits for the next pulse");
         }).await.unwrap();
+        // Return the first recipient to range but under a friendly shield.
+        // Only the unprotected ship and the source should refresh.
+        let back = [source.pos[0] + 2e6, 0.0, 0.0];
+        world.with(system, move |s| { s.set_ball_position(near_id, back, |_, _| true); }).await.unwrap();
+        assert!(world.after(system, 1_200).await);
+        let field = fixture::shield(&world, system, near_id, 500.0).await;
         next_pulse(&mut space, ty, 2).await;
-        let second = world.with(system, move |s| s.runtime_collection_state(RuntimeReceiverKey::Ship(far_id))).await.unwrap();
+        let retained = first.clone();
+        let second = world.with(system, move |s| {
+            assert!(s.force_field_protected(near_id));
+            assert_eq!(s.runtime_collection_state(RuntimeReceiverKey::Ship(near_id)), retained);
+            s.runtime_collection_state(RuntimeReceiverKey::Ship(far_id))
+        }).await.unwrap();
+        world.project_starbase(field, true).await.unwrap();
         assert_eq!(second.len(), 4);
         assert!(second.iter().all(|(_, _, expiry)| *expiry > first[0].2));
         let cap_before = groups_health::capacitor_snapshot(&db, &world, system, ship).await.unwrap().unwrap().level;
@@ -225,6 +248,43 @@ async fn pulses_resample_range_survive_source_exit_and_refuse_unfunded_repeat() 
     }).await;
     cleanup_ship(&db, Some(&world), near).await.unwrap();
     cleanup_ship(&db, Some(&world), far).await.unwrap();
+    fixture::teardown(&db, space).await;
+    if let Err(panic) = result { std::panic::resume_unwind(panic); }
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated INFINITY_TEST_DATABASE_URL with SDE; run serially"]
+async fn entering_a_field_stops_the_generator_before_repeat_payment() {
+    crate::tests::init_config();
+    let db = crate::db::Db::connect(&crate::tests::database::test_database()).await.unwrap();
+    let sde = crate::tests::shared_sde(&db).await;
+    let ty = generators(&sde)[0];
+    let mut space = generator_space(&db, &sde, ty, 2, 3_000.0, 12_000.0).await;
+    let world = space.client.world.clone();
+    let (system, ship, module) = (space.system, space.fixture.ship, space.module);
+    let result = crate::tests::catch_scenario(async {
+        let name = fixture::effect_name(&sde, EFFECT_TITAN_EFFECT_GENERATOR);
+        fixture::dogma_call(&mut space.client, "Activate", &[Value::Int(module), Value::str(&name), Value::None, Value::Int(100)]).await.unwrap();
+        next_pulse(&mut space, ty, 1).await;
+        let field = fixture::shield(&world, system, ship, 500.0).await;
+        let stack = space.fixture.items[1];
+        let before = groups_health::capacitor_snapshot(&db, &world, system, ship).await.unwrap().unwrap().level;
+        let first = world.with(system, move |s| s.runtime_collection_state(RuntimeReceiverKey::Ship(ship))).await.unwrap();
+        assert!(world.after(system, 4_000).await);
+        assert!(!combat::state().active.contains_key(&module));
+        let after = groups_health::capacitor_snapshot(&db, &world, system, ship).await.unwrap().unwrap().level;
+        assert!((before - after).abs() < 0.1);
+        assert!(!std::iter::from_fn(|| space.rx.try_recv().ok()).any(|(event, _)| event == "OnFleetBoosted"));
+        let mut items = infinity_service::items::load_items(&db, &sde, infinity_storage::dao::items::loading::ItemQuery::Id(stack)).await.unwrap();
+        world.with(system, move |s| {
+            assert_eq!(s.runtime_collection_state(RuntimeReceiverKey::Ship(ship)), first);
+            let units = s.with_combat_fit(ship, |fit, _, _|
+                fit.dogma.value(Key::Module(module), ATTR_CONSUMPTION_QUANTITY).ceil() as i64).unwrap();
+            s.project_cargo(ship, &mut items).unwrap();
+            assert_eq!(items[0].quantity, units);
+        }).await.unwrap();
+        world.project_starbase(field, true).await.unwrap();
+    }).await;
     fixture::teardown(&db, space).await;
     if let Err(panic) = result { std::panic::resume_unwind(panic); }
 }

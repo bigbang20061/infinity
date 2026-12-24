@@ -7,11 +7,12 @@
 //! shared cycle capacitor/fuel owners, never ammunition. Landed inputs use
 //! the shared timed dbuff source and expiry owners: range changes and source
 //! departure do not revoke them. Successful Phenomena pulses refresh the
-//! existing weapons timer. POS force-field and tether eligibility remain
-//! unsupported; the TitanEffectGenerator GUID is not native-visibility verified.
+//! existing weapons timer. Fields block emission and protected recipients,
+//! not previously landed buffs. Tether is unsupported; the TitanEffectGenerator
+//! GUID is not native-visibility verified.
 
 use infinity_core::consts::dogma::{ATTR_BUFF_DURATION, ATTR_WARFARE_BUFF_IDS, ATTR_WARFARE_BUFF_VALUES};
-use super::{lifecycle::{Cycle, CycleOutcome}, parameters::{MasterPacket, MemberInputs}, registry::EffectAttribute, weapons::consume_charge, command_burst_fx::emit_command_burst_fx, notify};
+use super::{lifecycle::{Cycle, CycleOutcome}, parameters::{MasterPacket, MemberInputs}, registry::EffectAttribute, weapons::consume_charge_in_actor, command_burst_fx::emit_command_burst_fx, notify};
 use crate::services::{combat::Ctx}; use infinity_service::call::CallError;
 use infinity_dogma::{Key, runtime::COMMAND_BURST_NAMESPACE, runtime::RuntimeReceiverKey, runtime::RuntimeSourceKey};
 use crate::space::{dbuff::TimedRuntimeInput, dist, FxModule, System};
@@ -117,35 +118,50 @@ pub(super) fn capture(fit: &infinity_dogma::Evaluator, cycle: &Cycle, family: Co
     })
 }
 
-/// Pay ammunition only for charged bursts, then select and land recipients.
-/// Capacitor and isotope fuel have already been paid by the shared begin owner.
+/// Keep the final field check, charge or isotope debit and pulse in one turn.
+/// The shared begin owner refunds the capacitor precharge on refusal.
 pub(super) async fn start(cx: &Ctx, cycle: &mut Cycle) -> Result<CycleOutcome, CallError> {
     let Some(MasterPacket::CommandBurst(inputs)) = cycle.inputs.frame.as_ref().map(|frame| &frame.packet) else {
         return Err(CallError::Internal(anyhow::anyhow!("command burst cycle captured without burst inputs")));
     };
     let inputs = *inputs;
-    if inputs.family.requires_charge() {
-        let (permit, token) = cycle.inputs.members.first_mut().map_or((None, None), MemberInputs::take_charge);
-        if consume_charge(cx, permit, token).await.is_none() {
-            return Ok(CycleOutcome::Stop("out of charges"));
-        }
-    }
+    let fuel = std::mem::replace(&mut cycle.inputs.fuel, Ok(Vec::new()))?;
+    let (permit, token) = if inputs.family.requires_charge() {
+        cycle.inputs.members.first_mut().map_or((None, None), MemberInputs::take_charge)
+    } else { (None, None) };
+    let payment = cx.clone();
     let members = if inputs.family.requires_charge() {
         crate::services::fleets::command_burst_members(cx.char_id)
     } else { Vec::new() };
     let (source_ship, source_char, cycle_duration) = (cx.ship_id, cx.char_id, cycle.duration_ms);
     let (membership, module, effect, generation) =
         (cycle.source_membership, cycle.modules[0].clone(), cycle.presented_effect, cycle.stop.clone());
-    let boosted = cx.world.with(cx.system_id, move |s| {
-        if inputs.family == CommandBurstFamily::Phenomena && !membership.is_some_and(|membership|
-            super::lifecycle::source_subject_current(s, source_ship, source_char, membership, &module, effect, &generation)) {
-            return None;
+    let result = cx.world.with(cx.system_id, move |s| {
+        let source = s.sampled_ball(source_ship).filter(|_| s.inside_force_field_ball(source_ship).is_none()
+            && (inputs.family.requires_charge() || membership.is_some_and(|membership|
+                super::lifecycle::source_subject_current(s, source_ship, source_char, membership, &module, effect, &generation))));
+        let Some(source) = source else {
+            if let Some(permit) = permit { s.release_loaded_use(permit); }
+            return Ok::<_, CallError>((fuel, Err("source lost or in warp")));
+        };
+        if inputs.family.requires_charge() {
+            let Some((flag, type_id, remaining)) = consume_charge_in_actor(s, permit, token) else {
+                return Ok((fuel, Err("out of charges")));
+            };
+            let delta = crate::services::combat::quantity_change(source_char, source_ship, flag, type_id, remaining, remaining + 1);
+            payment.notify("OnModuleAttributeChanges", vec![delta]);
+        } else if !fuel.is_empty() {
+            s.consume_cargo(source_ship, source_char, membership, &fuel, &payment.notify)?;
         }
-        pulse(s, source_ship, source_char, inputs, &members, cycle_duration)
-    }).await.flatten();
+        let landed = pulse(s, source, source_char, inputs, &members, cycle_duration);
+        Ok((fuel, Ok(landed)))
+    }).await;
+    let Some(result) = result else { return Ok(CycleOutcome::Stop("source lost or in warp")) };
+    let (fuel, boosted) = result?;
+    cycle.inputs.fuel = Ok(fuel);
     match boosted {
-        None => Ok(CycleOutcome::Stop("source lost or in warp")),
-        Some(count) => {
+        Err(reason) => Ok(CycleOutcome::Stop(reason)),
+        Ok(count) => {
             if inputs.family == CommandBurstFamily::Phenomena {
                 crate::services::crimewatch::weapons_activate(&cx.world, cx.char_id);
             }
@@ -157,12 +173,12 @@ pub(super) async fn start(cx: &Ctx, cycle: &mut Cycle) -> Result<CycleOutcome, C
 
 /// Select actual ships at the pulse's sampled positions, not a persistent aura.
 /// Fleet bursts keep their fleet-only selection; Phenomena ignore pilot/fleet.
-fn pulse(s: &mut System, source_ship: i64, source_char: i64, inputs: CommandBurstInputs, members: &[i64], cycle_duration: f64) -> Option<i64> {
-    let source = s.sampled_ball(source_ship)?;
+fn pulse(s: &mut System, source: crate::space::Ball, source_char: i64, inputs: CommandBurstInputs, members: &[i64], cycle_duration: f64) -> i64 {
+    let source_ship = source.id;
     let expires_at_ms = s.now_ms().saturating_add(inputs.duration_ms);
     let key = command_burst_source_key(source_ship, inputs.module_item, inputs.module_incarnation);
     let module = Some(FxModule::Item { item: Some(inputs.module_item), type_id: inputs.module_type });
-    let in_range = |id: &i64| s.sampled_ball(*id).is_some_and(|ball| ball.cloak == 0
+    let in_range = |id: &i64| s.sampled_ball(*id).is_some_and(|ball| ball.cloak == 0 && !s.force_field_protected(*id)
         && (*id == source_ship
             || dist(source.pos, ball.pos) - f64::from(source.radius) - f64::from(ball.radius) <= inputs.range_m));
     let recipients: Vec<i64> = if inputs.family == CommandBurstFamily::Phenomena {
@@ -195,5 +211,5 @@ fn pulse(s: &mut System, source_ship: i64, source_char: i64, inputs: CommandBurs
         s.land_runtime_inputs(timed);
         emit_command_burst_fx(s, *ship, module, Some(source_ship), inputs.family, Value::Float(cycle_duration));
     }
-    Some(recipients.len() as i64)
+    recipients.len() as i64
 }

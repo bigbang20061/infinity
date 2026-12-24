@@ -11,6 +11,7 @@ pub mod calendar;
 pub mod character;
 pub mod corps;
 pub mod daily_goals;
+pub mod facwar;
 pub mod lookup_svc;
 pub mod mail;
 pub mod missions;

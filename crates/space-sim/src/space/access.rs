@@ -1,20 +1,21 @@
 //! One-off structure inventory admission held through the existing transaction.
-//! One actor reservation blocks movement and scene exit for both orbital
-//! extraction and Hub inventory operations until the owning RAII guard releases.
+//! One actor reservation blocks movement and scene exit for orbital, Hub,
+//! mercenary-den and ESS operations until the owning RAII guard releases.
 //! Durable authority and loaded holds remain their existing owners.
 use std::sync::{Arc,Weak};
 use infinity_service::call::CallError;
 use crate::space::{World,System,MODE_WARP,combat::CombatPhase};
 
 #[derive(Clone, Copy)]
-pub(crate) enum Target { Skyhook(i64), Hub(i64), MercenaryDen(i64) }
+pub(crate) enum Target { Skyhook(i64), Hub(i64), MercenaryDen(i64), Ess(i64) }
 impl Target {
-    fn id(self) -> i64 { match self { Self::Skyhook(id) | Self::Hub(id) | Self::MercenaryDen(id) => id } }
+    fn id(self) -> i64 { match self { Self::Skyhook(id) | Self::Hub(id) | Self::MercenaryDen(id) | Self::Ess(id) => id } }
     fn present(self, system: &System) -> bool {
         match self {
             Self::Skyhook(id) => system.skyhook_row(id).is_some_and(|row| row.item_id == id && row.state != "destroyed"),
             Self::Hub(id) => system.sovereignty.hub == Some(id),
             Self::MercenaryDen(id) => system.mercenary_den(id).is_some(),
+            Self::Ess(id) => system.ess_row().is_some_and(|row| row.ess_item_id == id),
         }
     }
     fn refused(self) -> CallError {
@@ -22,6 +23,7 @@ impl Target {
             Self::Skyhook(_) => crate::services::skyhooks::authority::refused(),
             Self::Hub(_) => infinity_service::call::notify_error(infinity_core::messages::INSUFFICIENT_ROLE_FOR_OPERATION),
             Self::MercenaryDen(_) => crate::services::mercenary_dens::authority::refused(),
+            Self::Ess(_) => infinity_service::call::notify_error(infinity_core::messages::ess::LINK_REFUSED),
         }
     }
 }

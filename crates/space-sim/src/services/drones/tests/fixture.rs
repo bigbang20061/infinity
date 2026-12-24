@@ -94,6 +94,13 @@ impl Fixture {
         else { crate::services::drones::dispatch(&mut self.client, &call).await.unwrap() }
     }
 
+    #[cfg(feature = "tests-combat")]
+    pub(in crate::services::drones) async fn observe_scene(&self) -> tokio::sync::mpsc::UnboundedReceiver<crate::space::SceneDelivery> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.world.observe(self.system, self.client.login.client_id, self.ship, tx).await.expect("drone scene observer");
+        rx
+    }
+
 
     #[cfg(any(feature = "tests-combat", feature = "tests-social", feature = "tests-economy", feature = "tests-effects", feature = "tests-ships", feature = "tests-space"))]
     pub(crate) async fn add_pilot(&mut self) -> (i64, i64) {
@@ -378,7 +385,7 @@ impl Fixture {
             let subject_ids = subject_ids.clone();
             let owned_drones = owned_drones.clone();
             Box::pin(async move {
-                let ids_all = crate::services::tests::fixture::cleanup_entity_progress(tx, &owned_drones).await?;
+                let ids_all = crate::services::tests::fixture::progress::cleanup_entity_progress(tx, &owned_drones).await?;
                 crate::services::tests::fixture::cleanup_progress(tx, &owner_ids, &subject_ids).await?;
                 Ok::<_, infinity_storage::Error>(ids_all)
             })

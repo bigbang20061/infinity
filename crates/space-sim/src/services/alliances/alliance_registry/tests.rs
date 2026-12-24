@@ -122,7 +122,10 @@ fn notice<'a>(events: &'a [(String, Vec<Value>)], name: &str, alliance: i64) -> 
 fn assert_success_notices(events: &[(String, Vec<Value>)], alliance: i64, corp: i64, joining: bool) -> Result<()> {
     if joining {
         let (event, args) = events.first().ok_or_else(|| anyhow!("missing session"))?;
-        ensure!(event == "__session" && args == &vec![Value::tuple([Value::str("allianceid"), Value::Int(alliance)])], "session must precede rows: {events:?}");
+        ensure!(event == "__session" && args == &vec![
+            Value::tuple([Value::str("allianceid"), Value::Int(alliance)]),
+            Value::tuple([Value::str("warfactionid"), Value::None]),
+        ], "session must precede rows: {events:?}");
     }
     let member = notice(events, "OnAllianceMemberChanged", alliance).ok_or_else(|| anyhow!("missing member notice"))?;
     ensure!(member.get(1) == Some(&Value::Int(corp)) && pair(member, "corporationID", Value::None, Value::Int(corp)) && pair(member, "allianceID", Value::None, Value::Int(alliance)), "bad member notice: {member:?}");

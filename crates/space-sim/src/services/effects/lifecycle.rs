@@ -302,9 +302,23 @@ impl Drop for Cycle {
     }
 }
 
+// Targetless fire also needs a source gate: there may be no lock to break.
+fn field_restricted(effect: &Effect) -> bool {
+    effect.has(EffectFlag::Offensive) || super::cyno::effect(effect.id)
+        || matches!(effect.kind, EffectKind::Turret | EffectKind::Missile | EffectKind::Vorton
+            | EffectKind::Smartbomb | EffectKind::Bomb | EffectKind::SuperWeapon
+            | EffectKind::BurstJammer | EffectKind::Ecm | EffectKind::Interdiction
+            | EffectKind::Nosferatu | EffectKind::Neutralizer | EffectKind::CommandBurst { .. })
+}
+
+fn field_blocks(s: &System, ship: i64, target: Option<i64>) -> bool {
+    s.inside_force_field_ball(ship).is_some() || target.is_some_and(|id| s.force_field_protected(id))
+}
+
 pub(super) fn cycle_valid(s: &System, cycle: &Cycle) -> bool {
     s.contains(cycle.cx.ship_id)
         && cycle.target.is_none_or(|target| s.contains(target))
+        && !(field_restricted(&cycle.effect) && field_blocks(s, cycle.cx.ship_id, cycle.target))
         && state().active.get(&cycle.modules[0].id).is_some_and(|v| Arc::ptr_eq(&v.stop, &cycle.stop))
 }
 

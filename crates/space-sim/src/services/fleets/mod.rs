@@ -339,6 +339,7 @@ mod broadcasts;
 pub(crate) mod module_beacons;
 pub(crate) mod bridges;
 pub(crate) mod conduit;
+pub(crate) mod random_jump;
 pub(crate) mod damage;
 pub(crate) mod deployable_beacons;
 mod fleet_mgr;

@@ -21,6 +21,7 @@ pub mod creation;
 pub mod deliveries;
 pub mod dogma;
 pub mod drones;
+pub mod facwar;
 pub mod fighters;
 pub mod fit;
 pub mod fitting;

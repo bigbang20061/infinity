@@ -67,7 +67,10 @@ pub(super) async fn finish(c: &mut Client, m: &Mission, agent: &Agent, choice: O
     let gain_db = &db;
     let gain_sde = &sde;
     let issuer = super::agent(m.agent_id).ok_or_else(|| CallError::Internal(anyhow::anyhow!("missing mission agent {}", m.agent_id)))?;
-    business::finish(&db, &sde, identity, m, agent, issuer, choice,
+    let origin = if (c.login.role | c.world.online_session(me).map_or(0, |session| session.role)) & infinity_core::consts::ROLE_QA != 0 {
+        infinity_service::facts::FactOrigin::Qa
+    } else { infinity_service::facts::FactOrigin::Natural };
+    business::finish(&db, &sde, identity, m, agent, issuer, choice, origin,
         |stamp| async move { Ok(standings::mutation::mission_gain_multiplier(&Fit::load_character_at(gain_db, gain_sde.clone(), me, stamp).await?.dogma)) },
         |(), outbox: Outbox<()>| std::future::ready(dispatch_mission_outbox(c, me, m.agent_id, outbox)),
     ).await?;

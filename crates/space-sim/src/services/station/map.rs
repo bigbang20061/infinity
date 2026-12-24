@@ -1,6 +1,7 @@
 //! map service; see the parent feature for data sources and limitations.
 
 use super::*;
+use infinity_service::call::notify_error;
 /// Every NPC station as a rowset; the client indexes it by stationID (uisvc.GetStation).
 async fn station_info(c: &Client) -> Result<Value, CallError> {
     let lines = c.sde.map.stations()
@@ -20,6 +21,14 @@ async fn station_info(c: &Client) -> Result<Value, CallError> {
 
 pub(super) async fn dispatch(c: &mut Client, call: &Call<'_>) -> Option<CallResult> {
     Some(Ok(match (call.service, call.method) {
+        ("map", "GetFacWarZoneInfo") => {
+            let Some(faction) = call.args.first().and_then(Value::as_int) else { return Some(Err(notify_error(infinity_core::messages::faction_warfare::INVALID_FACTION))); };
+            let rows = match crate::services::facwar::occupation::snapshot(&c.db).await { Ok(rows) => rows, Err(e) => return Some(Err(db_err(e))) };
+            match crate::services::facwar::occupation::zone_info(&c.sde, &rows, faction) {
+                Some(info) => info,
+                None => return Some(Err(notify_error(infinity_core::messages::faction_warfare::INVALID_FACTION))),
+            }
+        },
         ("map", "GetStationInfo") => match station_info(c).await {
             Ok(v) => v,
             Err(e) => return Some(Err(e)),

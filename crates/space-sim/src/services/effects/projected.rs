@@ -5,6 +5,8 @@
 //! Lifetime and notifications belong to the system actor; effects with no target
 //! modifier rows are not synthesized here.
 //! Remote assistance insertion is denied for capital targets with an active Entosis link.
+//! Successful hostile insertions retain one bounded checkpoint action; scramble
+//! intervals and their action share the original attempt's replay ownership.
 use super::{parameters::{ProjectionInputs, SourceInputs}, projection::Projection, range::range_multiplier, registry::{Effect, EffectFlag}};
 use super::space_source::{PreparedCombatAttempt, SourceContext, SourceGuard};
 use infinity_core::messages;
@@ -119,12 +121,42 @@ async fn insert(world: &Arc<World>, system: i64, source: i64, target: i64, modul
         let owed = if offensive {
             if let Some(token) = attempt.as_mut() { super::weapons::reserve_offense(s, token, target, illegal)? } else { None }
         } else { None };
+        use crate::lua::events::combat::CombatActionKind;
+        use super::JammingType;
+        let interval = matches!(kind, super::EffectKind::Projected { jamming: JammingType::Scramble })
+            || matches!(guard, Some(SourceGuard::Fighter(_))) && matches!(kind, super::EffectKind::Projected { jamming: JammingType::Disrupt });
+        let action_kind = match kind {
+            super::EffectKind::Projected { jamming } => match jamming {
+                JammingType::Webify => Some(CombatActionKind::StasisWeb),
+                JammingType::Scramble => Some(CombatActionKind::WarpScramble),
+                JammingType::Disrupt => Some(CombatActionKind::WarpDisruption),
+                JammingType::Paint => Some(CombatActionKind::TargetPaint),
+                JammingType::Damp => Some(CombatActionKind::SensorDamp),
+                JammingType::TrackingDisrupt | JammingType::GuidanceDisrupt => Some(CombatActionKind::TrackingDisruption),
+                JammingType::SensorBoost | JammingType::TrackingBoost => None,
+            },
+            _ => None,
+        };
+        let mut action = match action_kind.filter(|_| !projection.values.is_empty() || !projection.charge_values.is_empty()).zip(attempt.as_ref()) {
+            Some((kind, token)) => match s.reserve_effect_action(token.facts(), target, kind, !interval) {
+                Ok(action) => Some(action),
+                Err(error) => {
+                    let token = attempt.as_mut().expect("effect source retained");
+                    super::weapons::release_offense(s, &token.facts(), owed.as_deref());
+                    token.cancel_owned();
+                    token.finish_in_actor(s);
+                    return Err(error.into());
+                }
+            },
+            None => None,
+        };
         if matches!(kind, super::EffectKind::Projected { jamming: super::JammingType::Scramble })
             || matches!(guard, Some(SourceGuard::Fighter(_))) && matches!(kind, super::EffectKind::Projected { jamming: super::JammingType::Disrupt }) {
             let token = attempt.as_mut().ok_or(ProjectedRefusal::Facts(crate::space::combat_facts::Refusal::Invalid))?;
             let facts = token.facts();
             let result = s.accept_projection_scramble(target, &projection, facts);
             if result.is_err() {
+                if let Some(action) = action.take() { s.finish_effect_action(action, 0.0); }
                 super::weapons::release_offense(s, &facts, owed.as_deref());
                 s.finish_combat_attempt(&facts);
             }
@@ -132,6 +164,7 @@ async fn insert(world: &Arc<World>, system: i64, source: i64, target: i64, modul
             projection.scramble = Some(result.map_err(ProjectedRefusal::Facts)?);
         }
         s.upsert_projection(target, projection);
+        if let Some(action) = action { s.finish_effect_action(action, 1.0); }
         if let Some(start) = fighter_start { s.commit_fighter_effect(start); }
         if let Some(key) = owed.as_deref() {
             if let Some(token) = attempt.as_mut() { super::weapons::accept_reserved(token, key); }

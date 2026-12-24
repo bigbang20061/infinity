@@ -8,7 +8,8 @@ use prost_reflect::{DynamicMessage, ReflectMessage, Value as PV};
 use serde_json::json;
 use infinity_core::consts::{ROLE_QA, UUID_LEN};
 use crate::{gateway::{Gateway, message::{named, msg_field, child, set, identifier}}, services::{achievements::{self, RewardSource}, tests::fixture}};
-use support::{call, uuid_request, claim_request, notices, online, hex};
+use support::{call, uuid_request, claim_request, notices, online};
+use infinity_core::hash::hex_bytes as hex;
 
 const GET: &str = "eve_public.achievement.api.GetRequest";
 const CATEGORY: &str = "eve_public.achievement.category.api.GetRequest";
@@ -35,7 +36,7 @@ async fn setup() -> (Arc<Gateway>, fixture::Fixture, tokio::sync::mpsc::Unbounde
     let bytes = BYTES.get_or_init(|| infinity_content::testing::achievement_bytes(u32::try_from(item_type).unwrap(), title));
     sde.achievements = infinity_content::testing::achievements(bytes);
     let metadata = sde.achievements.checkpoint_metadata();
-    support::capture(json!({"id":"synthetic-catalogue","kind":"catalogue","fixture":true,"bytes":hex(bytes),"version":metadata.version,"crc":metadata.crc,"item_type":item_type,"title":hex(&title)}));
+    crate::gateway::tests::capture_achievement(json!({"id":"synthetic-catalogue","kind":"catalogue","fixture":true,"bytes":hex(bytes),"version":metadata.version,"crc":metadata.crc,"item_type":item_type,"title":hex(&title)}));
     sde.achievement_policy = crate::lua::content::achievement_progression::compile(&sde.achievements, &sde.types, &sde.map, &sde.character_titles).unwrap();
     let sde = Arc::new(sde);
     let registry = crate::progress::Registry::new(vec![], vec![achievements::progress::registration()]).unwrap();

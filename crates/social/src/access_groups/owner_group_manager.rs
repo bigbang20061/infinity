@@ -160,6 +160,21 @@ where C: TransactionContext<O>, O: Default + super::AclNotices, D: Fn(Value, O) 
                 Operation::Delete(_) => {
                     log(tx, group_id, me, DELETED, None, None, None, None, None).await?;
                     freelance_acl_deleted(tx, outbox, group_id, &targets).await?;
+                    use infinity_storage::dao::structures::{bindings, profiles::settings};
+                    let changes_by_profile = settings::before_group_delete(tx, group_id).await?;
+                    if !changes_by_profile.is_empty() {
+                        let mut profiles = Vec::new();
+                        let mut docking = std::collections::BTreeSet::new();
+                        for change in changes_by_profile {
+                            profiles.push(change.profile_id);
+                            if change.setting_id == infinity_service::structure_profiles::spec::DOCK {
+                                docking.insert(change.profile_id);
+                            }
+                        }
+                        profiles.dedup(); // Ordered by profile and setting.
+                        let affected = bindings::list_by_profiles(tx, &profiles).await?;
+                        if !affected.is_empty() { outbox.structure_access_changed(&affected, &docking); }
+                    }
                     infinity_storage::dao::bookmarks::clear_group(tx, group_id).await?; dao::delete(tx, group_id).await?; changes.push(DELETED);
                 }
                 Operation::Add(_, rows) | Operation::Update(_, rows) | Operation::Remove(_, rows) => {

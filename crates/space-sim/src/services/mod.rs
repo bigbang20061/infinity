@@ -43,9 +43,11 @@ pub(crate) mod dogma;
 pub(crate) mod drones;
 mod dynamic_items;
 pub(crate) mod effects;
+pub mod ess;
 pub(crate) mod exploration;
 mod expert_systems;
 mod event_log;
+pub mod facwar;
 pub(crate) mod fit;
 pub(crate) mod fighters;
 mod space_balls;
@@ -70,15 +72,18 @@ mod offices;
 pub(crate) mod online_status;
 pub(crate) mod mining;
 pub(crate) mod missions;
-mod planet_mgr;
+pub(crate) mod planetary;
 pub(crate) mod presence;
 pub mod projects;
 mod repair;
+pub(crate) mod random_jump;
 mod search;
 pub(crate) mod repairable_ship;
 pub mod ship;
 pub mod sovereignty;
 pub mod skyhooks;
+pub mod customs;
+pub mod starbases;
 pub mod mercenary_dens;
 pub mod workforce;
 pub mod sov_upgrades;
@@ -93,6 +98,7 @@ pub(crate) mod soul_bound;
 pub mod subscriptions;
 mod store;
 mod structure_directory;
+pub mod structures;
 mod super_weapon;
 pub mod trade;
 mod universe;
@@ -108,6 +114,8 @@ pub use exploration::unbury_sites;
 pub fn scheduler_registrations() -> Vec<crate::scheduler::Registration> {
     let game = infinity_config::game();
     use crate::scheduler::{periodic, MARKET, CONTRACTS, BILLS, MINING_LEDGER, MINING_PROGRESS, MAP_HISTORY};
+    let [ess_autopay, ess_dbs, ess_reserve] = ess::timers::registrations();
+    let [phase, unanchor] = structures::deployment::jobs::registrations();
     vec![
         periodic(MARKET, market::lifecycle::expire_orders, game.market.maintenance_secs as u64),
         periodic(CONTRACTS, contracts::settle_auctions, game.contracts.maintenance_secs as u64),
@@ -144,10 +152,20 @@ pub fn scheduler_registrations() -> Vec<crate::scheduler::Registration> {
         sovereignty::windows::registration(),
         sovereignty::windows::boundary::registration(),
         skyhooks::deadlines::registration(),
+        customs::registration(),
+        starbases::registration(),
+        starbases::facilities::registration(),
+        phase,
+        unanchor,
         mercenary_dens::deadlines::registration(),
         mercenary_dens::activities::registration(),
         sov_upgrades::deadlines::registration(),
         exploration::upgrades::registration(),
+        ess_autopay,
+        ess_dbs,
+        ess_reserve,
+        facwar::deadlines::registration(),
+        facwar::deadlines::cooldown_registration(),
     ]
 }
 
@@ -273,6 +291,11 @@ pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> CallResult {
         }
     }
     if call.method != "MachoResolveObject" && call.method != "MachoBindObject" {
+        if call.service == "planetOrbitalRegistryBroker" {
+            if let Some(result) = customs::registry(c, call).await { return result; }
+        } else if call.service == "posMgr" {
+            if let Some(result) = customs::orbital(c, call).await { return result; }
+        }
         if crate::lua::enabled() {
             if let Some(reply) = crate::lua::dispatch(c, call).await { return reply; }
         } else if skyhooks::rpc::read_only(call) {
@@ -284,6 +307,15 @@ pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> CallResult {
         if let Some(reply) = super_weapon::dispatch(c, call).await { return reply; }
         if let Some(reply) = cache::dispatch(c, call) { return reply; }
         if let Some(reply) = authentication::dispatch(c, call) { return reply; }
+        if let Some(reply) = ess::dispatch(c, call).await { return reply; }
+        if let Some(reply) = facwar::dispatch(c, call).await { return reply; }
+        if call.service == "posMgr" && starbases::handles(call.method) {
+            return starbases::dispatch(c, call).await;
+        }
+        if call.service == "dogmaLM" {
+            if let Some(reply) = starbases::dogma(c, call).await { return reply; }
+        }
+        if let Some(reply) = structures::dispatch(c, call).await { return reply; }
         if let Some(reply) = fixed::root(call) { return reply; }
         if let Some(reply) = chat::root(c, call).await { return reply; }
         if let Some(reply) = station::root(c, call).await { return reply; }
@@ -310,10 +342,11 @@ pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> CallResult {
             if let Some(r) = world_tasks::dispatch(c, call) { return r; }
             if let Some(r) = repairable_ship::dispatch(c, call).await { return r; }
             if let Some(r) = ship_adaption::dispatch(c, call).await { return r; }
+            if let Some(r) = random_jump::dispatch(c, call).await { return r; }
             if let Some(r) = amplification_matrix::dispatch(c, call) { return r; }
             if let Some(r) = brawl::dispatch(c, call) { return r; }
             if let Some(r) = bannedwords::dispatch(call) { return r; }
-            if let Some(r) = planet_mgr::dispatch(c, call) { return r; }
+            if let Some(r) = planetary::dispatch(c, call).await { return r; }
             if let Some(r) = ship_cosmetics_mgr::dispatch(c, call).await { return r; }
             if let Some(r) = ship_stance_mgr::dispatch(c, call).await { return r; }
             if let Some(r) = crates::dispatch(c, call).await { return r; }
@@ -440,7 +473,7 @@ pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> CallResult {
             if let Some(r) = agency::dispatch(c, call).await {
                 return r;
             }
-            if let Some(r) = fw_victory_point_mgr::dispatch(c, call) { return r; }
+            if let Some(r) = fw_victory_point_mgr::dispatch(c, call).await { return r; }
             if let Some(r) = npe::dispatch(c, call).await {
                 return r;
             }
@@ -450,7 +483,7 @@ pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> CallResult {
             }
             if let Some(r) = fixed::social_early(call) { return r; }
             if let Some(r) = map::dispatch(c, call).await { return r; }
-            if let Some(r) = structure_directory::dispatch(call) { return r; }
+            if let Some(r) = structure_directory::dispatch(c, call).await { return r; }
             if let Some(r) = universe::dispatch(c, call).await {
                 return r;
             }

@@ -539,7 +539,12 @@ async fn launch_work(identity: &Identity, db: &Db, world: &World, tubes: &[i64],
     let mut requested: Vec<i32> = tubes.iter().map(|flag| i32::try_from(*flag).map_err(|_| refuse())).collect::<Result<_, _>>()?;
     requested.sort_unstable();
     requested.dedup();
-    let position = world.with(carrier.system, { let (ship, owner) = (carrier.ship, carrier.owner); move |system| system.ball(ship).filter(|ball| ball.char_id == Some(owner) && ball.mode != crate::space::MODE_WARP && ball.cloak == 0).map(|ball| ball.position_at(system.now_ms())) }).await.ok_or_else(|| CallError::Internal(anyhow::anyhow!("system actor stopped")))?.filter(|position| position.iter().all(|value| value.is_finite())).ok_or_else(refuse)?;
+    let (position, blocked) = world.with(carrier.system, {
+        let (ship, owner) = (carrier.ship, carrier.owner);
+        move |system| system.fighter_launch_site(ship, owner)
+    }).await.ok_or_else(|| CallError::Internal(anyhow::anyhow!("system actor stopped")))?.ok_or_else(refuse)?;
+    // Empty admission keeps the existing per-tube error mapping and hull lane seal.
+    if blocked { requested.clear(); }
     let mut fit = Some(carrier.fit);
     let bounds = db.transaction(|tx, _runner: &mut ()| {
         let (sde, requested) = (world.sde().clone(), requested.clone());

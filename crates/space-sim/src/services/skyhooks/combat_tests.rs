@@ -14,6 +14,8 @@ const STATE_ENV:&str="INFINITY_SKYHOOK_COMBAT_RESTART_STATE";
 struct Restart {
     system:i64,item:i64,silo:Option<i64>,root:i64,killmail:i64,owner:i64,attacker:i64,attacker_corp:i64,
     amounts:BTreeMap<i64,i64>,
+    private:super::skyhook_economy::PrivateCargo,
+    station:i64,
     repaired:i64,
 }
 static RESTART:OnceLock<Restart>=OnceLock::new();
@@ -22,6 +24,7 @@ static SOURCE_ITEM:OnceLock<i64>=OnceLock::new();
 async fn assert_persistent(resources:&Resources,state:&Restart) {
     let db=&resources.db;
     assert!(skyhooks::read(db,state.item).await.unwrap().is_none());
+    state.private.check(resources,[state.station;2]).await;
     let ids:Vec<_>=std::iter::once(state.item).chain(state.silo).collect();
     assert!(items::loading::load_items(db,ItemQuery::Ids(&ids)).await.unwrap().is_empty(),"destroyed body and silo must both leave inventory");
     assert!(killmails::victim_exists(db,state.item).await.unwrap());
@@ -83,6 +86,10 @@ pub(super) async fn run(f:&Fixture) {
         (crate::services::effects::space_source::PreparedCombatAttempt::new(facts,weak,system),s.ball(ship).unwrap().type_id)
     }).await.unwrap();
     let stocks=skyhooks::stocks(&resources.db,item).await.unwrap();assert!(!stocks.is_empty());
+    let private=super::skyhook_economy::PrivateCargo::seed(&resources,f,item,i32::try_from(stocks[0].type_id).unwrap()).await;
+    for owner in [f.ids.characters[0],f.ids.characters[2]] {
+        crate::dao::set_customs_home(&resources.db,owner,f.ids.station).await;
+    }
     let source=DamageSource{attacker_id:Some(attacker),source_ship_id:Some(ship),source_ship_type:Some(ship_type),facts:Some(attempt.facts()),..Default::default()};
     let outcome=damage::apply_damage_guarded(&resources.db,&resources.world,system,item,[hull/resonance*2.0,0.0,0.0,0.0],source,false,
         move |s|s.skyhook_row(item).is_some_and(|row|row.state=="hull_vulnerable")).await.unwrap().unwrap();
@@ -98,7 +105,7 @@ pub(super) async fn run(f:&Fixture) {
         if stock.secure+stock.surplus>0 {amounts.insert(stock.type_id,stock.secure+stock.surplus);}
     }
     let repaired=repair_cold(f).await;
-    let state=Restart{system,item,silo,root:debris.root,killmail:debris.killmail_id.unwrap(),owner:f.ids.corps[2],attacker,attacker_corp:f.ids.corps[0],amounts,repaired};
+    let state=Restart{system,item,silo,root:debris.root,killmail:debris.killmail_id.unwrap(),owner:f.ids.corps[2],attacker,attacker_corp:f.ids.corps[0],amounts,repaired,private,station:f.ids.station};
     assert_persistent(&resources,&state).await;
     resources.world.with(system,move |s| {
         assert!(!s.contains(item));assert!(silo.is_none_or(|id|!s.contains(id)));

@@ -1,10 +1,11 @@
 //! Client timer and security state methods for `crimewatch`.
 //! Mirrors `eve/client/script/ui/services/crimewatchSvc.py`.
-//! Security and the safety level persist in `game.characters`; timers and
-//! engagements are in memory. `SetSafetyLevel` only writes the persisted
-//! enum: the client updates its own safety afterwards, so there is no push,
-//! session change or enforcement here. Security transaction history is not
-//! modelled; flags are memory-only.
+//! Security, safety and explicit filament PvP floors persist in
+//! `game.characters`; other timers and engagements are in memory.
+//! `GetClientStates` restores a live PvP floor through the shared expiry
+//! engine. `SetSafetyLevel` only writes the persisted enum: the client updates
+//! its own safety afterwards, so there is no push, session change or
+//! enforcement here. Security transaction history is not modelled.
 
 use infinity_core::time::{filetime_now};
 use std::collections::HashSet;
@@ -13,8 +14,10 @@ use super::*;
 /// `GetClientStates` -> (combat timers, engagements, (criminals, suspects) in the system, safety level).
 async fn client_states(c: &mut Client) -> CallResult {
     let me = c.session.int("charid").unwrap_or(0);
-    let safety = infinity_storage::dao::characters::crimewatch::safety(&c.db, me).await.map_err(db_err)?
+    let durable = infinity_storage::dao::characters::crimewatch::durable_state(&c.db, me).await.map_err(db_err)?
         .ok_or_else(|| infinity_service::call::notify_error(messages::crimewatch::CHARACTER_UNAVAILABLE))?;
+    let safety = durable.safety_level;
+    super::pvp::pvp_publish(&c.world, &[(me, durable.pvp_until)]);
     // One explicit pending-loot proof entry, run inside the shared owned
     // completion: caller cancellation drops only the waiter, the proof
     // always finishes publish+clear inside the gate, and its real outcome

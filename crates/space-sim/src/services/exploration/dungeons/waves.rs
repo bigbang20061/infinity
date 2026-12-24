@@ -92,15 +92,19 @@ pub(super) async fn spawn_members(db: &Db, world: &Arc<World>, site_id: i64, sys
     origin: V3, definition: &model::Site, wave: &model::Wave) -> Result<Vec<i64>, CallError> {
     let mut members = Vec::with_capacity(wave.spawns.len());
     let persistent = state().sites.get(&site_id).filter(|site| site.run.instance.is_some())
-        .map(|site| site.run.members.iter().filter(|m| m.wave_key == wave.key && !m.dead).cloned().collect::<Vec<_>>());
-    if let Some(plan) = persistent {
+        .map(|site| -> Result<_, CallError> {
+            let origin = site.run.instance.as_ref().and_then(|instance| instance.fact_origin.as_deref())
+                .map(str::parse::<infinity_service::facts::FactOrigin>).transpose().map_err(|error| invalid(error))?;
+            Ok((origin, site.run.members.iter().filter(|m| m.wave_key == wave.key && !m.dead).cloned().collect::<Vec<_>>()))
+        }).transpose()?;
+    if let Some((origin, plan)) = persistent {
         if !infinity_storage::dao::dungeon_instances::start_wave(db, site_id, &wave.key).await.map_err(db_err)? {
             return Ok(Vec::new());
         }
         for member in plan {
             let ty = world.sde().types.get(member.type_id).ok_or_else(|| invalid("stored activity NPC type"))?;
             crate::services::combat::npc::restore(db, world, system, ty, definition.npc_corporation,
-                member.npc_id, member.pos, member.health).await?;
+                member.npc_id, member.pos, member.health, origin).await?;
             members.push(member.npc_id);
         }
         return Ok(members);
@@ -126,8 +130,15 @@ pub(super) async fn spawn_members(db: &Db, world: &Arc<World>, site_id: i64, sys
 }
 
 /// Live activation and cold restoration retain exactly the same kill callback.
-pub(super) fn attach_group(actor: &mut crate::space::System, db: Db, weak: std::sync::Weak<World>,
+pub(in crate::services::exploration) fn attach_group(actor: &mut crate::space::System, db: Db, weak: std::sync::Weak<World>,
     site_id: i64, key: String, members: Vec<i64>) {
+    if actor.facwar_has_site(site_id) {
+        let group = actor.spawn_group(members, move |actor| actor.facwar_group_cleared(site_id));
+        if actor.group_remaining(group) != 0 && !actor.mark_npc_group_sleepable(group, NpcSpawnOrigin::Exploration(site_id)) {
+            warn!(site_id, group, "FW defenders refused NPC sleep marking");
+        }
+        return;
+    }
     let required = members.clone();
     let group = actor.spawn_group(members, move |actor| actor.defer(async move {
         let Some(world) = weak.upgrade() else { return };

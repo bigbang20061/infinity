@@ -9,6 +9,9 @@
 //! Persistent debris, including legacy containers without lifecycle rows, shares
 //! the position snapshot registration so in-place movement survives restoration.
 //! Space agents restore committed scene identities and positions, never inventory.
+//! ESS scene identities are prepared once under the caller's economy lock.
+//! Faction-warfare lazy scene materialization enters the same actor worker after
+//! startup; it never recursively loads World or awaits the actor under its map lock.
 use infinity_core::time::{now_ms};
 use super::*;
 use marshal::{DbRowDescriptor, DbType};
@@ -72,6 +75,8 @@ impl World {
             .map_err(|error| anyhow::anyhow!("cold upgrade source: {error:?}"))?;
         let dungeon_scene = crate::services::exploration::dungeons::cold::prepare(&self.db, &self.sde, system_id).await
             .map_err(|error| anyhow::anyhow!("cold dungeon content: {error:?}"))?;
+        let ess_scene = crate::services::ess::scene::prepare(self, system_id).await
+            .map_err(|error| anyhow::anyhow!("cold ESS scene: {error:?}"))?;
         let inputs = Arc::new(asteroids::cold_inputs(&self.sde, system_id).map_err(|error| match error {
             infinity_service::call::CallError::Internal(error) => error,
             infinity_service::call::CallError::User { msg, .. } => anyhow::anyhow!(msg),
@@ -304,6 +309,11 @@ impl World {
         info!(target: "infinity_server::space::loading", "loaded solar system {system_id} with {} celestials", system.balls().count());
         system.install_cold_asteroids(asteroid_batch);
         dungeon_scene.install(&mut system);
+        if let Some(prepared) = ess_scene { prepared.install(&mut system); }
+        // Serialize the initial projection with committed tower updates until publication.
+        let _starbase_gate = super::starbases::restore(self, &mut system).await?;
+        super::structures::restore(self, &mut system).await?;
+        super::customs::restore(self, &mut system, &cold).await?;
         let mut systems = infinity_core::poison::lock_or_exit(self.systems.lock());
         match systems.get(&system_id) {
             Some(handle) if !handle.is_closed() => return Ok(()),
@@ -335,6 +345,17 @@ impl World {
         // Every restored ball lists at once; dynamic inserts queue births.
         system.commit_cold_scene();
         let handle = actor::start(system, system_id, Arc::downgrade(&self.systems), self.db.clone());
+        if self.sde.facwar.warzone(system_id).is_some() {
+            let db = self.db.clone();
+            let world = self.weak.clone();
+            handle.send(actor::Job::new(move |system| system.defer(async move {
+                if let Some(world) = world.upgrade() {
+                    if let Err(error) = crate::services::exploration::facwar::ensure_loaded(&db, &world, system_id).await {
+                        tracing::warn!(system = system_id, ?error, "cold faction-warfare scene initialization failed");
+                    }
+                }
+            }))).map_err(|_| anyhow::anyhow!("cold faction-warfare initialization mailbox closed"))?;
+        }
         systems.insert(system_id, handle);
         Ok(())
     }

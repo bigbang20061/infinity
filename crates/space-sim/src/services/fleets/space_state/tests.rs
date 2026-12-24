@@ -1,3 +1,5 @@
+//! Fleet visibility and explicit clears through actor scenes and the real client stream.
+//! Each pilot has one active observer; RPC snapshots drain that client's ordered channel.
 use super::*;
 use crate::space;
 use crate::space::system::tests::events::{destiny, fleet_snapshot, initial_state};
@@ -17,11 +19,13 @@ async fn rpc(client: &mut Client, service: &str, method: &str, args: &[Value]) -
 }
 
 /// Args of each `OnFleetStateChange` notification packet queued in the client's
-/// outbox, in send order.
+/// outbox, in send order, after pumping the client's ordered scene channel.
 fn fleet_snapshots(client: &mut Client) -> Vec<Vec<Value>> {
+    client.drain_destiny();
     std::mem::take(&mut client.outbox).into_iter().filter_map(|p| {
         let infinity_wire::macho::Address::Broadcast { broadcast_id, .. } = &p.destination else { return None };
         if broadcast_id != &Value::str("OnFleetStateChange") { return None; }
+        assert!(p.scene_bound, "fleet snapshots must arrive through the client's scene stream");
         let Value::Tuple(body) = &p.body[0] else { return None };
         let dump @ (Value::Bytes(_) | Value::SharedBytes(_)) = &body[1] else { return None };
         let Value::Tuple(payload) = marshal::loads(dump.as_bytes().unwrap()).unwrap() else { return None };
@@ -46,6 +50,7 @@ async fn fleet_space_dispatch_and_explicit_clears() {
     fleet.members.insert(leader, Member::new(NONE_ID, NONE_ID, ROLE_LEADER, JOB_NONE, 0));
     fleet.members.insert(member, Member::new(NONE_ID, NONE_ID, ROLE_MEMBER, JOB_NONE, 0));
     { let mut st = state(); st.fleets.insert(fleet_id, fleet); st.of.insert(leader, fleet_id); st.of.insert(member, fleet_id); }
+    let result = crate::tests::catch_scenario(async {
     world.system(system).await.unwrap();
     world.with(system, move |s| {
         s.insert(ball(11, Some(leader), 10.0)); s.insert(ball(12, Some(member), 20.0));
@@ -201,10 +206,16 @@ async fn fleet_space_dispatch_and_explicit_clears() {
     assert_eq!(fleet_snapshots(&mut client), vec![vec![empty.clone()]]);
     assert!(rpc(&mut client, "beyonce", "CmdFleetTagTarget", &[Value::Int(15), Value::str("A")]).await.is_err());
     client.session.apply(vec![("charid", Value::Int(member)), ("shipid", Value::Int(12))]);
+    // Retire the raw member observer before the Client takes that same ego.
+    world.unobserve(102);
     rpc(&mut client, "beyonce", "UpdateStateRequest", &[]).await.unwrap();
     assert_eq!(fleet_snapshots(&mut client), vec![vec![empty.clone()]]);
     world.unobserve(101);
     assert!(rpc(&mut client, "beyonce", "CmdFleetTagTarget", &[Value::Int(15), Value::str("A")]).await.is_err());
+    let (member_tx3, mut member_rx2) = tokio::sync::mpsc::unbounded_channel();
+    world.observe(system, 102, 12, member_tx3).await.unwrap();
+    initial_state(&mut member_rx2);
+    assert_eq!(fleet_snapshot(&mut member_rx2), Some(vec![empty.clone()]));
     for role in [ROLE_WING_COMMANDER, ROLE_SQUAD_COMMANDER] {
         { let mut st = state(); st.fleets.get_mut(&fleet_id).unwrap().members.get_mut(&member).unwrap().role = role; }
         rpc(&mut client, "beyonce", "CmdFleetTagTarget", &[Value::Int(15), Value::str("A")]).await.unwrap();
@@ -242,8 +253,13 @@ async fn fleet_space_dispatch_and_explicit_clears() {
     world.with(system, |_| ()).await.unwrap();
     assert_eq!(fleet_snapshot(&mut leader_rx), Some(vec![keyval([("targetTags", Value::Dict(vec![(Value::Int(15), Value::None)]))])]));
     while let Ok((name, _)) = notices.try_recv() { assert_ne!(name, "OnFleetStateChange"); }
+    }).await;
+    world.unobserve(101);
+    world.unobserve(102);
+    world.set_online_session(leader, None);
     { let mut st = state(); st.fleets.remove(&fleet_id); st.of.remove(&leader); st.of.remove(&member); }
     world.unregister_pilot_generation(leader, None);
     world.unregister_pilot_generation(member, None);
     world.unregister_pilot_generation(outsider, None);
+    if let Err(panic) = result { std::panic::resume_unwind(panic); }
 }

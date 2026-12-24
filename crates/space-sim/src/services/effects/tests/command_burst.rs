@@ -273,6 +273,29 @@ async fn pulse_without_charge_is_refused_before_capacitor() {
 
 #[tokio::test]
 #[ignore = "requires INFINITY_TEST_DATABASE_URL with SDE; run serially"]
+async fn shield_raised_after_capture_releases_burst_charge_without_a_pulse() {
+    let (f, module, module_type) = burst_fixture(2).await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let cx = Ctx { db: f.db.clone(), world: f.world.clone(), notify: tx, char_id: f.owner, ship_id: f.ship, system_id: f.system };
+    let effect = registry::resolve(&f.sde, EFFECT_COMMAND_BURST_ARMOR).unwrap();
+    let mut burst = fixture::capture_cycle(cycle(&cx, module, module_type, effect)).await;
+    let ship = f.ship;
+    let field = fixture::shield(&f.world, f.system, ship, 500.0).await;
+    assert_eq!(command_burst::start(&cx, &mut burst).await.unwrap(), CycleOutcome::Stop("source lost or in warp"));
+    f.world.with(f.system, move |s| {
+        assert_eq!(s.loaded_effective(ship, module).unwrap().2, 2);
+        assert!(s.runtime_collection_state(RuntimeReceiverKey::Ship(ship)).is_empty());
+        let permit = s.hold_loaded_use(ship, module).expect("refused pulse released the slot");
+        s.release_loaded_use(permit);
+    }).await.unwrap();
+    assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|(name, _)| name == "OnFleetBoosted" || name == "OnModuleAttributeChanges"));
+    f.world.project_starbase(field, true).await.unwrap();
+    drop(burst);
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires INFINITY_TEST_DATABASE_URL with SDE; run serially"]
 async fn stale_charge_token_stops_cycle_without_debit() {
     let (f, module, _module_type) = burst_fixture(2).await;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

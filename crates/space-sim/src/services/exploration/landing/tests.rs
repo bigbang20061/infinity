@@ -471,7 +471,7 @@ async fn retained_version_cold_actor_keeps_regions_claims_coordinates_and_npc_su
 async fn whole_hacking_site_retains_both_successful_hackers_and_journals_once() {
     let (mut f, root) = fixture().await;
     let baseline = system_sites(f.system).into_iter().map(|site| site.id).collect();
-    let (other, _) = f.add_pilot().await;
+    let (other, other_ship) = f.add_pilot().await;
     let result = crate::tests::catch_scenario(async {
         let info = system_info(&f.sde, f.system).unwrap();
         let mut taken = system_sites(f.system).into_iter().map(|site| site.target).collect();
@@ -480,16 +480,24 @@ async fn whole_hacking_site_retains_both_successful_hackers_and_journals_once() 
         state().sites.insert(site.id, site.clone());
         dungeons::install_regions(&f.world, &site).await.unwrap();
         let _scene = warp(&mut f, &site).await;
+        let owner_ship = f.ship;
+        let position = f.world.with(f.system, move |actor| actor.sample_position(owner_ship)).await.unwrap().unwrap();
+        f.ship = other_ship;
+        park(&f, position).await;
+        f.ship = owner_ship;
         let containers = state().sites[&site.id].containers.clone().unwrap();
         assert!(containers.len() >= 2, "deployed whole-site fixture needs multiple mandatory cans");
         let context = FactContext { corporation_id: None, alliance_id: None, faction_id: None,
-            ship_id: None, ship_type_id: None, system_id: Some(f.system), station_id: None, origin: FactOrigin::Natural };
+            ship_id: Some(f.ship), ship_type_id: None, system_id: Some(f.system), station_id: None, origin: FactOrigin::Natural };
         container_hacked(&f.db, &f.world, containers[0], f.owner, context.clone()).await.unwrap();
         assert!(site_completions(&f.db, site.id).await.is_empty(), "one successful can is not the whole site");
         // Ordinary scene persistence must not erase an earlier successful hacker.
         persist(&f.db, site.id).await.unwrap();
+        let edge = dungeons::definition(&site).unwrap().rooms.iter().map(|room| room.bounds[1][0]).fold(f64::NEG_INFINITY, f64::max);
+        park(&f, [site.pos[0] + edge + 1.0, site.pos[1], site.pos[2]]).await;
+        let other_context = FactContext { ship_id: Some(other_ship), ..context };
         for &container in &containers[1..] {
-            container_hacked(&f.db, &f.world, container, other, context.clone()).await.unwrap();
+            container_hacked(&f.db, &f.world, container, other, other_context).await.unwrap();
         }
         container_hacked(&f.db, &f.world, containers[0], other, context).await.unwrap();
         let mut expected = vec![f.owner, other];
@@ -499,6 +507,17 @@ async fn whole_hacking_site_retains_both_successful_hackers_and_journals_once() 
         assert!(matches!(&completed[0], crate::lua::events::GameEvent::ExplorationSiteCompleted {
             participants, kind: infinity_service::facts::SiteKind::Relic, ..
         } if participants == &expected));
+        let crate::lua::events::GameEvent::ExplorationSiteCompleted { contributors, occurred_at, .. } = &completed[0] else { panic!("whole-site terminal fact") };
+        assert_eq!(contributors.len(), containers.len());
+        for (character, ship) in [(f.owner, f.ship), (other, other_ship)] {
+            let contribution = contributors.iter().find(|entry| entry.character_id == character).expect("real successful hacker");
+            assert_eq!(contribution.context.ship_id, Some(ship));
+            assert_eq!(contribution.context.ship_type_id, Some(f.world.ball(f.system, ship).await.unwrap().type_id));
+            assert_eq!(contribution.context.origin, FactOrigin::Natural);
+            assert_eq!(contribution.present_at_terminal, character == other, "a contributor that left before final admission is excluded");
+            let admission = contribution.terminal_admission_at.expect("final hack admission snapshot");
+            assert!(contribution.occurred_at <= admission && admission <= *occurred_at);
+        }
     }).await;
     cleanup(&f, f.system, &baseline).await;
     f.cleanup().await;

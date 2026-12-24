@@ -40,6 +40,8 @@ pub(crate) struct PreparedNpcWreck {
     pub(crate) loot: Vec<(i32, i64)>,
     /// The frozen loot-rights team of the chosen kill owner.
     pub(crate) rights: infinity_storage::dao::items::loot_rights::LootRights,
+    /// Frozen killer militia, distinct from the dying NPC's racial affiliation.
+    pub(crate) war_faction_id: Option<i64>,
     pub(crate) ids: std::sync::OnceLock<Vec<i64>>,
 }
 
@@ -60,7 +62,10 @@ pub(crate) fn prepare_npc_wreck(sde: &infinity_sde::Sde, event: &GameEvent, ball
     let radius = sde.types.get(wreck_type).and_then(|t| t.radius).unwrap_or(f64::from(DEBRIS_DEFAULT_RADIUS)) as f32;
     Some(PreparedNpcWreck {
         wreck_type, owner, corp: ball.corp_id, pos: ball.pos, radius,
-        source_ship: ball.id, loot, rights, ids: std::sync::OnceLock::new(),
+        source_ship: ball.id, loot, rights, war_faction_id: match event {
+            GameEvent::NpcDestroyed { context, .. } => context.faction_id,
+            _ => None,
+        }, ids: std::sync::OnceLock::new(),
     })
 }
 

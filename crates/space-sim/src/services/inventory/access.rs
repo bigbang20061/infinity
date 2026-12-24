@@ -6,6 +6,13 @@
 //! instead of falling through to a personal container.
 use super::{CONTAINER_CORP_MARKET, CONTAINER_HANGAR};
 use marshal::Value;
+
+/// Both deployed structures and unanchored packages remain in the solar
+/// system until physical recovery. Packages in cargo or hangars are stock.
+pub(super) fn structure_root(sde: &infinity_sde::Sde, item: &infinity_storage::dao::items::loading::Item) -> bool {
+    sde.structures.get(item.type_id).is_some() && sde.map.system(item.location_id).is_some()
+}
+
 /// Which container a bound inventory lists.
 #[derive(Clone)]
 pub(crate) enum Container {

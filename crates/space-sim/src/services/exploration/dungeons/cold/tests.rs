@@ -15,7 +15,7 @@ async fn prepared_survivor_and_sleeping_wave_keep_original_identity() {
     };
     let law = crate::services::crimewatch::law::LawCold::acquire(&world).await;
     let prepared = crate::services::combat::npc::prepare_cold(&db, &world,
-        Arc::downgrade(&world), &law, 1, 1_000_127, &member).await.unwrap();
+        Arc::downgrade(&world), &law, 1, 1_000_127, &member, None).await.unwrap();
     assert!(world.with(1, |_| ()).await.is_none(), "preparation never loads or publishes an actor");
     let mut actor = crate::space::System::new(1, Arc::new(crate::space::Pilots::default()), infinity_core::time::now_ms());
     prepared.install(&mut actor).unwrap();

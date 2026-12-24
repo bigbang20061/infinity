@@ -286,14 +286,28 @@ pub(in crate::services) fn clear_character_locks(world: &World, character: i64) 
     targets.into_iter().collect()
 }
 
+fn take_ship_locks(ship: i64, owner: i64) -> (Vec<i64>, HashSet<i64>, Vec<(i64, i64)>) {
+    let mut st = state();
+    let (incoming, outgoing) = clear_lock_state(&mut st, ship, owner);
+    let notices = take_announced(&mut st, |ch, target| ch == owner || target == ship);
+    (incoming, outgoing, notices)
+}
+pub(crate) fn field_entry(s: &crate::space::System, ship: i64) {
+    let owner = s.ball(ship).and_then(|ball| ball.char_id).unwrap_or_default();
+    let (incoming, outgoing, notices) = take_ship_locks(ship, owner);
+    for (source, pilot) in notices {
+        s.notify_pilot(pilot, "OnTarget", vec![Value::str("otherlost"), Value::Int(source), Value::None]);
+    }
+    for target in outgoing {
+        s.notify_pilot(owner, "OnTarget", vec![Value::str("lost"), Value::Int(target), Value::None]);
+    }
+    for character in incoming {
+        s.notify_pilot(character, "OnTarget", vec![Value::str("lost"), Value::Int(ship), Value::None]);
+    }
+}
 /// Clear incoming and outgoing locks without discarding ship condition or capacitor.
 pub(in crate::services) fn clear_locks_on(world: &World, system: i64, ship: i64, owner: i64) {
-    let (incoming, outgoing, notices) = {
-        let mut st = state();
-        let (incoming, outgoing) = clear_lock_state(&mut st, ship, owner);
-        let notices = take_announced(&mut st, |ch, target| ch == owner || target == ship);
-        (incoming, outgoing, notices)
-    };
+    let (incoming, outgoing, notices) = take_ship_locks(ship, owner);
     notify_lost(world, notices);
     world.post(system, move |s| {
         for target in outgoing {

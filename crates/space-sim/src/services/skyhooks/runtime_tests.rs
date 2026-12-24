@@ -100,9 +100,12 @@ async fn completed(r:&Resources,expected:&skyhooks::SkyhookRow) {
 /// deployment/activation remains covered by the separate complete player flow.
 pub(super) async fn short(f:&Fixture) {
     let (r,item)=skyhook_fixture::runtime_ready(f).await;
+    let stock=skyhooks::stocks(&r.db,item).await.unwrap();
+    let private=super::skyhook_economy::PrivateCargo::seed(&r,f,item,i32::try_from(stock[0].type_id).unwrap()).await;
     stage(&r,item,"initial normal restore",Duration::from_secs(30),
         service::recovery::restore(&r.db,&r.sde,&r.world)).await.unwrap();
     run(f,&r,item).await;
+    private.check(&r,[item;2]).await;
     let _resource_restore=skyhook_fixture::publish_definitions(f,&r,item).await;
     skyhook_fixture::transfer_to_restart_owner(f,&r,item).await;
 }

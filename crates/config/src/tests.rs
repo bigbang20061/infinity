@@ -55,6 +55,18 @@ fn load_error(contents: &str) -> String {
 }
 
 #[test]
+fn ess_theft_ratio_loading_and_bounds() {
+    let fixture = Fixture::new();
+    fixture.write("[ess]\nmain_theft_payout_basis_points = 10000\n");
+    let config = Config::load_with(PROGRESS_LOG_SIZE, &fixture.path(), |_| None).unwrap();
+    assert_eq!(config.ess.main_theft_payout_basis_points, 10000);
+    for value in [0, 10001] {
+        assert!(load_error(&format!("[ess]\nmain_theft_payout_basis_points = {value}\n"))
+            .contains("ess.main_theft_payout_basis_points"));
+    }
+}
+
+#[test]
 fn market_modification_delay_defaults_loading_and_bounds() {
     let fixture = Fixture::new();
     assert_eq!(Config::load_with(crate::tests::PROGRESS_LOG_SIZE, &fixture.path(), |_| None).unwrap().market.modification_delay_seconds, 300);

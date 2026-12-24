@@ -2,7 +2,7 @@
 //! These test normalization only; committed receipt and player-flow verification
 //! lives with the gateway tests rather than a second database fixture here.
 use super::*;
-use crate::lua::events::combat::{CombatSlice, HpLayer};
+use crate::lua::events::combat::{CombatSlice, HpLayer, KillParticipant};
 use infinity_service::facts::{IndustryOutput, MarketFillDetails};
 
 fn context() -> FactContext {
@@ -36,7 +36,7 @@ fn exact_damage_aggregates_controllers_and_retains_historical_target() {
     let mut noncharacter = participant(5, 50.0, false);
     noncharacter.entity.character_id = None;
     participants.push(noncharacter);
-    assert_eq!(most_damage(&participants, 1).unwrap(), vec![2, 3]);
+    assert_eq!(most_damage::players(&participants, 1).unwrap(), vec![2, 3]);
 
     let sde = infinity_sde::testing::types::combat_fixture(sde());
     let amount = BinaryAmount::from_f64(0.5).unwrap();
@@ -85,7 +85,7 @@ fn industry_counts_one_job_and_market_keeps_gross_cents_and_issuer() {
 fn whole_site_and_duel_credit_participants_but_login_is_not_a_visit() {
     let sde = sde();
     let facts = project(GameEvent::ExplorationSiteCompleted { site_id: 1, dungeon_type: 2, archetype: Some(3),
-        kind: SiteKind::Relic, participants: vec![4, 5, 4], system_id: 6, occurred_at: 7 }, &sde);
+        kind: SiteKind::Relic, participants: vec![4, 5, 4], system_id: 6, occurred_at: 7, contributors: Vec::new() }, &sde);
     assert_eq!(facts.len(), 4);
     for character in [4, 5] {
         assert_eq!(facts.iter().filter(|f| f.character == character && f.fact.kind == "RelicSiteCompleted").count(), 1);

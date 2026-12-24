@@ -3,6 +3,8 @@
 //! Runtime facts live in game.dungeon_instances and its waves/members; static
 //! content comes from the retained mercenary activity package. No offline combat
 //! is simulated. Only a committed natural NPC loss can advance required waves.
+//! Instance creation freezes the caller's birth provenance for every later wave
+//! and cold survivor; historical rows with no provenance stay unknown.
 use super::*;
 use infinity_storage::dao::dungeon_instances as dao;
 pub(crate) use dao::Instance;
@@ -13,13 +15,13 @@ pub(crate) fn position(sde: &Sde, system: i64) -> V3 {
 }
 
 pub(crate) async fn create_in(tx: &(impl Executor + ?Sized), activity: Uuid, owner: i64,
-    system: i64, template: i64, version: &str, expires_at: i64, position: V3) -> Result<Instance, CallError> {
+    system: i64, template: i64, version: &str, expires_at: i64, position: V3, origin: infinity_service::facts::FactOrigin) -> Result<Instance, CallError> {
     let policy = crate::lua::retained_mercenary_activities(version)?;
     let definition = policy.dungeons.sites.get(&template).ok_or_else(|| invalid("activity dungeon definition"))?;
     let site_id = infinity_storage::dao::exploration::next_site_id(tx).await.map_err(db_err)?;
     let instance = Instance { activity_id: infinity_content::uuid_text::format(&activity), site_id, owner_id: owner, system_id: system,
         template_id: template, content_version: version.to_owned(), expires_at, entered_at: None,
-        terminal: None, generation: 0, active_rooms: Vec::new() };
+        terminal: None, generation: 0, active_rooms: Vec::new(), fact_origin: Some(origin.as_str().to_owned()) };
     let mut site = super::super::generation::new_site(site_id, system, position, Kind::Anomaly, STRENGTH_ALL, 1.0, &mut HashSet::new());
     site.target = instance.activity_id.clone();
     site.dungeon_id = Some(template);
@@ -267,7 +269,7 @@ pub(super) async fn publish_values(world: &World, site_id: i64, completed: bool)
     Ok(())
 }
 
-fn occupants(actor: &crate::space::System, site: &Site, definition: &model::Site) -> Vec<i64> {
+pub(super) fn occupants(actor: &crate::space::System, site: &Site, definition: &model::Site) -> Vec<i64> {
     actor.pilots().filter_map(|ball| {
         let position = actor.sample_position(ball.id)?;
         definition.rooms.iter().any(|room| (0..3).all(|axis| position[axis] >= site.pos[axis] + room.bounds[0][axis]

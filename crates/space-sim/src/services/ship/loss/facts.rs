@@ -2,6 +2,8 @@
 //! Retail averages are binary64 observations.
 //! Total and destroyed-only quantities are frozen separately; old journal rows
 //! without destroyed quantities remain explicitly unknown to reimbursement consumers.
+//! Loss and participant qualification retain the combined frozen origins rather
+//! than laundering a non-natural victim through a natural final attacker.
 use std::{collections::HashMap, sync::{Arc, Mutex}};
 use crate::{db::outbox::{Outbox, SourceKey}, lua::events::{GameEvent, combat::{CombatEntity, ConflictKind, KillParticipant, LossValuation, ValuationCategory, ValuationComponent, ValuationSource}}, services::{combat::damage::DamageSource}, space::{combat::ContributionEntry, snapshot::FactCheckpoint}}; use infinity_core::binary_amount::BinaryAmount; use infinity_service::facts::FactContext; use infinity_service::identity::Identity; use infinity_service::call::CallError;
 use super::LossOutcome;
@@ -120,6 +122,11 @@ pub(super) fn valuation(ship_type: i32, items: &crate::services::crimewatch::Los
 }
 
 pub(super) fn events<E>(outbox: &mut Outbox<E>, loss_id: i64, killmail_id: i64, victim: CombatEntity, context: FactContext, occurred_at: i64, conflict: ConflictKind, source: &DamageSource, contributions: &[ContributionEntry], valuation: LossValuation) -> GameEvent {
+    let mut context = context;
+    if let Some(origin) = source.facts.map(|source| source.context.origin) {
+        context.origin = context.origin.combine(origin);
+    }
+    if let Some(origin) = source.force_origin { context.origin = context.origin.combine(origin); }
     let final_blow = source.facts.as_ref().map(|s| s.entity);
     let mut entries: Vec<_> = contributions.iter().filter(|entry| entry.attacker_id > 0 && entry.exact_damage.occurrences() > 0).collect();
     entries.sort_unstable_by_key(|entry| entry.attacker_id);
@@ -127,7 +134,11 @@ pub(super) fn events<E>(outbox: &mut Outbox<E>, loss_id: i64, killmail_id: i64, 
     let event = GameEvent::LossSettled { char_id: victim.character_id.expect("player loss victim"), loss_id, killmail_id, victim, context, occurred_at, final_blow, participants: participants.clone(), conflict, valuation };
     outbox.event_from(SourceKey::canonical("LossSettled", loss_id, 0), event.clone());
     for (entry, participant) in entries.into_iter().zip(participants) {
-        outbox.event_from(SourceKey::canonical("PlayerKillCredited", format!("{loss_id}:{}", entry.attacker_id), 0), credit(loss_id, killmail_id, victim, occurred_at, entry, participant));
+        let mut credited = credit(loss_id, killmail_id, victim, occurred_at, entry, participant);
+        if let GameEvent::PlayerKillCredited { context: credited_context, .. } = &mut credited {
+            credited_context.origin = credited_context.origin.combine(context.origin);
+        }
+        outbox.event_from(SourceKey::canonical("PlayerKillCredited", format!("{loss_id}:{}", entry.attacker_id), 0), credited);
     }
     event
 }

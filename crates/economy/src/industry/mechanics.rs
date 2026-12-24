@@ -5,6 +5,8 @@
 //! research has no item outputs, while copying/invention count blueprint copies rather than runs.
 //! Runtime bindings filter eligible materials using the installer's saved preference.
 //! Bound inputs persist an output owner; products, copies and research retain that binding.
+//! Effective Alpha installers add 0.25% of the unmodified activity base to indexed
+//! cost before the client's whole-ISK rounding; settlement uses the existing exact wallet ledger.
 use super::*;
 use crate::{wallets::{self, WalletEvents}, market::jumps};
 use infinity_service::{call::{CallResult, CallError, db_err, notify_error, user_error}, facts::{FactContext, FactOrigin}, items::notify_item_change};
@@ -13,6 +15,13 @@ use infinity_sde::{Sde, industry::Activity};
 use infinity_storage::dao::items::quantities::{self, QuantityChange};
 use std::collections::BTreeMap;
 use infinity_core::time::filetime_now;
+/// `clonegrade/const.py`: CLONE_STATE_INDUSTRY_TAX minus one.
+const ALPHA_COST_SURCHARGE: f64 = 1.0025 - 1.0;
+/// `industryCommon.ACCOUNT_ENTRY_TYPES` and `appConst.refManufacturing` through `refCopying`.
+const ACTIVITY_JOURNAL_REFERENCES: &[(i32, i32)] = &[
+    (MANUFACTURING, 56), (INVENTION, 57), (RESEARCH_TIME, 58),
+    (RESEARCH_MATERIAL, 59), (COPYING, 60),
+];
 async fn fact_context(db: &(impl Executor + ?Sized), actor: i64, ship_id: Option<i64>, system_id: Option<i64>, station_id: Option<i64>) -> Result<FactContext, CallError> {
     let organization = infinity_storage::dao::characters::members::organization(db, actor).await.map_err(db_err)?;
     Ok(FactContext {
@@ -86,12 +95,13 @@ impl Fees {
     }
 }
 
-/// The client rounds the base before each fee, but applies the index before rounding cost.
-fn fees(job_cost: f64, activity: i32, security: f64, index: f64, tax: f64, scc_rate: f64, highsec_rate: f64) -> Fees {
+/// The client rounds the base before each tax; indexed and additive Alpha costs
+/// share one rounding step (`industry/job.py _get_cost_for_modifiers`).
+fn fees((job_cost, alpha): (f64, bool), activity: i32, security: f64, index: f64, tax: f64, scc_rate: f64, highsec_rate: f64) -> Fees {
     let base = job_cost.round();
     let scc_rate = if matches!(activity, RESEARCH_TIME | RESEARCH_MATERIAL) { scc_rate * 0.5 } else { scc_rate };
     Fees {
-        indexed_cost: (job_cost * index).round(),
+        indexed_cost: (job_cost * index + if alpha { job_cost * ALPHA_COST_SURCHARGE } else { 0.0 }).round(),
         facility_tax: (base * tax).round(),
         scc: (base * scc_rate).round(),
         security_tax: if security >= 0.45 { (base * highsec_rate).round() } else { 0.0 },
@@ -141,6 +151,7 @@ fn plan(
     requested_product: Option<i32>,
     optional: Option<i32>,
     facility: &Facility,
+    alpha: bool,
 ) -> Result<Plan, CallError> {
     let policy = &infinity_config::game().industry;
     let level = |s: i32| skills.level(s) as f64;
@@ -230,7 +241,7 @@ fn plan(
         },
         _ => 0.0,
     };
-    let fees = fees(job_cost, activity_id, facility.security, facility.system_index(), facility.tax(),
+    let fees = fees((job_cost, alpha), activity_id, facility.security, facility.system_index(), facility.tax(),
         policy.scc_surcharge_rate, policy.highsec_security_tax);
     Ok(Plan { materials, seconds, fees, probability, product })
 }
@@ -326,7 +337,10 @@ where O: Notifications + WalletEvents + ManufacturingEvents, R: IndustryRuntime<
     if runs > max_runs || (activity_id == COPYING && licensed_runs > act.max_production_limit) {
         return Err(notify_error(messages::BLUEPRINT_RUN_COUNT_EXCEEDED));
     }
-    let skills = infinity_service::skills::snapshot_at(tx, &sde, me, now).await?;
+    let character = infinity_storage::dao::items::fit::snapshot::character(tx, me, now, false).await.map_err(db_err)?;
+    let clone_state = infinity_service::skills::CloneState::from_character(&character);
+    let alpha = clone_state.effective_grade(now) == infinity_service::subscriptions::ALPHA;
+    let skills = infinity_service::skills::project_for_grade(&character.trained, &character.installations, sde, clone_state, now);
     if let Some((skill, level)) = act.skills.iter().find(|(s, l)| skills.level(*s) < *l) {
         return Err(notify_error(&messages::required_skill_message(skill, level)));
     }
@@ -363,7 +377,7 @@ where O: Notifications + WalletEvents + ManufacturingEvents, R: IndustryRuntime<
     } else {
         None
     };
-    let p = plan(&sde, fit, &skills, &bp, act, activity_id, runs, licensed_runs, product_request, optional, &fac)?;
+    let p = plan(&sde, fit, &skills, &bp, act, activity_id, runs, licensed_runs, product_request, optional, &fac, alpha)?;
     validate_quote(quoted_cost.as_ref(), quoted_tax.as_ref(), &p.fees)?;
     let end = job_deadline(now, p.seconds)?;
 
@@ -439,8 +453,7 @@ where O: Notifications + WalletEvents + ManufacturingEvents, R: IndustryRuntime<
         } else if let Some(item) = originals.remove(id) { infinity_service::items::notify_item_removed(outbox, item); }
     }
     let fee = infinity_core::isk::IskAmount::from_isk(p.fees.total())?;
-    if wallet_owner == me { wallets::debit(tx, outbox, me, fee).await?; }
-    else { wallets::corp_debit(tx, outbox, wallet_owner, wallet_account_key, fee).await?; }
+    // The debit and its journal snapshot are appended once the job has an ID.
     // Split a blueprint stack without changing its owner's physical custody.
     if !bp.singleton {
         let stack = load_items(tx, &sde, ItemQuery::Id(bp.item_id)).await.map_err(db_err)?.pop().ok_or_else(|| user_error(messages::MSG_BLUEPRINT_NOT_FOUND, vec![]))?;
@@ -485,6 +498,15 @@ where O: Notifications + WalletEvents + ManufacturingEvents, R: IndustryRuntime<
         soul_bound_owner,
     };
     j.id = industry_dao::insert_job(tx, &j).await.map_err(db_err)?;
+    let entry_type_id = ACTIVITY_JOURNAL_REFERENCES.iter().find(|(activity, _)| *activity == activity_id)
+        .map(|(_, reference)| *reference).ok_or_else(|| notify_error(messages::BLUEPRINT_ACTIVITY_INVALID))?;
+    wallets::journal::debit(tx, outbox,
+        wallets::ownership::FinancialOwner { id: wallet_owner, wallet_key: wallet_account_key }, fee,
+        &infinity_storage::dao::wallets::journal::Entry {
+            actor_id: me, entry_type_id, owner_id1: wallet_owner, owner_id2: fac.owner,
+            reference_id: j.id, created_at: now, description: "",
+            market_transaction_id: None, order_id: None, side: 0,
+        }).await?;
     R::schedule(tx, &j).await?;
     if activity_id == MANUFACTURING {
         let &(product, per_run, _) = act.products.iter().find(|p| Some(p.0) == j.product_type)

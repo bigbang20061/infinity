@@ -1,5 +1,6 @@
 //! Deterministic fitted shield seepage through the real damage planner and commit.
 //! Synthetic in-memory fits keep this regression independent of database fixtures.
+//! Orbital tests cover clamped damage, immunity, checkpoint and repair rearming.
 use super::*;
 use infinity_core::consts::dogma::{ATTR_SHIELD_EM_DAMAGE_RESONANCE, ATTR_SHIELD_UNIFORMITY};
 use std::cell::Cell;
@@ -30,6 +31,49 @@ fn low_shield(uniformity: f64) -> Condition {
     let mut c = condition([12.5, 200.0, 300.0]);
     c.stats.shield_uniformity = uniformity;
     c
+}
+
+#[test]
+fn customs_repair_rearms_only_above_the_floor_and_freezes_through_checkpoint() {
+    use infinity_storage::dao::customs::{Office, ANCHORED, GANTRY, INTERBUS, POCO, REINFORCED};
+    let mut hp = condition([25.0, 200.0, 300.0]);
+    hp.stats.shield_uniformity = 0.0;
+    let (mut actor, source, at) = scene(hp);
+    let office = Office { item_id: 8, system_id: actor.id, planet_id: 2, owner_id: 98_000_001,
+        type_id: POCO, state: ANCHORED, generation: 1, due: None, updated_at: at,
+        x: 0.0, y: 0.0, z: 0.0 };
+    let raw = [1000.0, 0.0, 0.0, 0.0];
+    actor.set_test_customs(office);
+    assert!(actor.plan_damage(8, raw, source.clone(), false, at, Absorption::Flat).unwrap().lethal);
+    assert_eq!(actor.repair_condition(8, 0, 10.0, RepairSource::Local).unwrap(),
+        RepairOutcome::Accepted { changed: true });
+    let now = actor.combat_observed_time();
+    for mode in [Absorption::Flat, Absorption::Fitted] {
+        let plan = actor.plan_damage_with_sample(8, raw, source.clone(), false, now, mode,
+            || panic!("protected shield cannot leak")).unwrap();
+        assert!(!plan.lethal);
+        assert!((plan.layers[0] - 10.0).abs() < 1e-9);
+        assert_eq!(&plan.layers[1..], &[0.0, 0.0]);
+        assert_eq!(plan.armor, [0.0; 4]);
+        assert_eq!(plan.condition.unwrap().now, [25.0, 200.0, 300.0]);
+    }
+    actor.set_test_customs(Office { type_id: GANTRY, ..office });
+    assert!(actor.plan_damage(8, raw, source.clone(), false, now, Absorption::Fitted).unwrap().lethal);
+    let due = now + FILETIME_SECOND;
+    for immune in [Office { type_id: INTERBUS, ..office },
+        Office { state: REINFORCED, due: Some(due), ..office }] {
+        actor.set_test_customs(immune);
+        assert!(actor.plan_damage(8, raw, source.clone(), false, now, Absorption::Flat).is_none());
+        assert_eq!(actor.repair_condition(8, 0, 1.0, RepairSource::Local).unwrap(), RepairOutcome::NotApplied);
+    }
+    let hp = actor.actor_combat.get_mut(&8).unwrap().health.single_mut().unwrap();
+    hp.now[0] = 25.0;
+    hp.stats.shield_tau_ms = 1.0;
+    hp.shield_at = now - FILETIME_SECOND;
+    assert_eq!(actor.ship_condition(8).unwrap().0, 25.0);
+    let capture = actor.capture_dirty_condition(8, true, now).unwrap();
+    let saved = capture.single().unwrap();
+    assert_eq!((saved.shield, saved.sampled_at), (25.0, due));
 }
 
 #[test]

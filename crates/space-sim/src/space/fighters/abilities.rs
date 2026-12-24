@@ -77,7 +77,8 @@ impl Fence {
         source.id == self.source && membership == self.membership && squadron.installation() == Some(self.installation)
             && squadron.live() > 0
             && squadron.orders[usize::from(self.slot)].as_ref().is_some_and(|order|
-                order.fence == self && !order.stop.load(std::sync::atomic::Ordering::Relaxed))
+                order.fence == self && !order.stop.load(std::sync::atomic::Ordering::Relaxed)
+                    && order.field_permits(s, source))
             && control.controller == Some(self.controller) && control.controller_owner == Some(self.owner)
             && source.owner_id == self.owner && control.control_epoch == self.control_epoch
             && s.combat_membership_generation(self.controller) == Some(self.controller_membership)

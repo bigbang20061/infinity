@@ -1,6 +1,7 @@
-//! Descriptor-backed protobuf text for adaptation notifications. The embedded
-//! gateway pool supplies the descriptors; arbitrary message names are not exposed.
-//! Mission and node mutations are not implemented by this codec.
+//! Descriptor-backed adaptation notification text, mirroring shipAdaptionSystem
+//! client/ui/adaptTreeSvc.py and the shipadaption generated protobuf schema.
+//! Projects supplied business state through the embedded gateway descriptors;
+//! performs no persistence, mission advancement, or node-unlock policy.
 
 use anyhow::{bail, ensure, Context, Result};
 use prost_reflect::{DynamicMessage, Kind, MessageDescriptor, Value};
@@ -9,7 +10,7 @@ use crate::gateway::message::pool;
 pub(crate) mod gateway;
 
 #[derive(Clone, Copy)]
-pub(crate) enum Message { Tree, Mission, User, Exchange }
+pub(crate) enum Message { Tree, Mission, User, Exchange, Progress, Active }
 impl Message {
     fn name(self) -> &'static str {
         match self {
@@ -17,17 +18,26 @@ impl Message {
             Self::Mission => "eve.shipadaption.mission.Responsed",
             Self::User => "eve.shipadaption.user.Responsed",
             Self::Exchange => "eve.shipadaption.user.ChipExchangeSuccessed",
+            Self::Progress => "eve.shipadaption.mission.ProgressAdded",
+            Self::Active => "eve.shipadaption.mission.ActiveMissionChanged",
         }
     }
 }
 
 pub(crate) struct Identity { pub user: i64, pub character: i64 }
 pub(crate) struct Chip { pub type_id: i32, pub quantity: u32 }
+pub(crate) struct Node { pub node: u32, pub level: u32 }
+pub(crate) struct ConsumedChip { pub type_id: i32, pub consumed_quantity: u32, pub last_quantity: u32 }
+#[derive(Clone, Copy)]
+pub(crate) enum MissionStatus { Unlocked, Progress(u32) }
+pub(crate) struct Mission { pub node: u32, pub status: MissionStatus }
 pub(crate) enum Response<'a> {
-    Tree { identity: Identity, tree: u32 },
-    Mission { identity: Identity },
+    Tree { identity: Identity, tree: u32, nodes: &'a [Node], consumed: &'a [ConsumedChip] },
+    Mission { identity: Identity, missions: &'a [Mission], active: Option<u32> },
     User { identity: Identity, chips: &'a [Chip] },
     Exchange { identity: Identity, corporation: i64 },
+    Progress { identity: Identity, node: u32, added: u32, last_progress: u32 },
+    Active { identity: Identity, node: u32 },
 }
 
 fn descriptor(message: Message) -> Result<MessageDescriptor> {
@@ -83,12 +93,30 @@ fn set_identifier(message: &mut DynamicMessage, desc: &MessageDescriptor, name: 
     message.try_set_field_by_name(name, Value::Message(identifier(desc, name, id)?))?;
     Ok(())
 }
+fn set_compound(message: &mut DynamicMessage, desc: &MessageDescriptor, name: &str, identity: &Identity, node: u32) -> Result<()> {
+    let f = desc.get_field_by_name(name).context("missing compound identifier field")?;
+    let Kind::Message(child) = f.kind() else { bail!("compound identifier is not a message") };
+    let mut value = DynamicMessage::new(child.clone());
+    set_identity(&mut value, &child, identity)?;
+    set_identifier(&mut value, &child, "node", i64::from(node))?;
+    message.try_set_field(&f, Value::Message(value))?;
+    Ok(())
+}
+fn set_identity(message: &mut DynamicMessage, desc: &MessageDescriptor, identity: &Identity) -> Result<()> {
+    set_identifier(message, desc, "user", identity.user)?;
+    set_identifier(message, desc, "character", identity.character)
+}
 /// Validates the exact response descriptors when the package is built.
 pub(crate) fn validate() -> Result<()> {
-    for kind in [Message::Tree, Message::Mission, Message::User, Message::Exchange] {
+    for kind in [Message::Tree, Message::Mission, Message::User, Message::Exchange, Message::Progress, Message::Active] {
         let desc = descriptor(kind)?;
-        for (name, number, expected, scalar) in [("user", 1, "eve.user.Identifier", Kind::Sint32), ("character", 2, "eve.character.Identifier", Kind::Uint32)] {
-            identifier_descriptor(&message_field(&desc, name, number, false, Some(expected))?, scalar)?;
+        match kind {
+            Message::Progress | Message::Active => {
+                compound_identifier(&message_field(&desc, "mission", 1, false, Some("eve.shipadaption.mission.Identifier"))?)?;
+            }
+            _ => for (name, number, expected, scalar) in [("user", 1, "eve.user.Identifier", Kind::Sint32), ("character", 2, "eve.character.Identifier", Kind::Uint32)] {
+                identifier_descriptor(&message_field(&desc, name, number, false, Some(expected))?, scalar)?;
+            },
         }
         match kind {
             Message::Tree => {
@@ -109,6 +137,11 @@ pub(crate) fn validate() -> Result<()> {
                 let attributes = message_field(&mission, "attributes", 2, false, Some("eve.shipadaption.mission.Attributes"))?;
                 scalar(&attributes, "unlocked", 1, Kind::Bool)?;
                 scalar(&attributes, "mission_process", 2, Kind::Uint32)?;
+                let status = attributes.oneofs().find(|oneof| oneof.name() == "status").context("missing mission status oneof")?;
+                ensure!(attributes.oneofs().len() == 1 && status.fields().len() == 2, "unexpected mission status schema");
+                for name in ["unlocked", "mission_process"] {
+                    ensure!(attributes.get_field_by_name(name).and_then(|f| f.containing_oneof()) == Some(status.clone()), "mission status field is outside oneof");
+                }
                 compound_identifier(&message_field(&desc, "active_mission", 4, false, Some("eve.shipadaption.mission.Identifier"))?)?;
             }
             Message::User => {
@@ -117,6 +150,11 @@ pub(crate) fn validate() -> Result<()> {
                 ensure!(matches!(field(&chip, "quantity", 2, false)?.kind(), Kind::Uint32), "chip quantity must be uint32");
             }
             Message::Exchange => { identifier_descriptor(&message_field(&desc, "corporation", 3, false, Some("eve.corporation.Identifier"))?, Kind::Uint32)?; }
+            Message::Progress => {
+                scalar(&desc, "added", 2, Kind::Uint32)?;
+                scalar(&desc, "last_progress", 3, Kind::Uint32)?;
+            }
+            Message::Active => (),
         }
     }
     Ok(())
@@ -124,17 +162,69 @@ pub(crate) fn validate() -> Result<()> {
 pub(crate) fn encode_content_text(response: Response<'_>) -> Result<String> {
     let (kind, identity) = match &response {
         Response::Tree { identity, .. } => (Message::Tree, identity),
-        Response::Mission { identity } => (Message::Mission, identity),
+        Response::Mission { identity, .. } => (Message::Mission, identity),
         Response::User { identity, .. } => (Message::User, identity),
         Response::Exchange { identity, .. } => (Message::Exchange, identity),
+        Response::Progress { identity, .. } => (Message::Progress, identity),
+        Response::Active { identity, .. } => (Message::Active, identity),
     };
     let desc = descriptor(kind)?;
     let mut result = DynamicMessage::new(desc.clone());
-    set_identifier(&mut result, &desc, "user", identity.user)?;
-    set_identifier(&mut result, &desc, "character", identity.character)?;
+    if !matches!(kind, Message::Progress | Message::Active) {
+        set_identity(&mut result, &desc, identity)?;
+    }
     match response {
-        Response::Tree { tree, .. } => set_identifier(&mut result, &desc, "tree", i64::from(tree))?,
-        Response::Mission { .. } => (),
+        Response::Tree { identity, tree, nodes, consumed } => {
+            set_identifier(&mut result, &desc, "tree", i64::from(tree))?;
+            let node_desc = message_field(&desc, "unlock_nodes", 4, true, Some("eve.shipadaption.node.user.UserNode"))?;
+            let attr_desc = message_field(&node_desc, "attributes", 2, false, Some("eve.shipadaption.node.user.Attributes"))?;
+            let mut values = Vec::with_capacity(nodes.len());
+            // Mutation consumers read only unlock_nodes[0]; never reorder the caller's delta.
+            for node in nodes {
+                let mut value = DynamicMessage::new(node_desc.clone());
+                set_compound(&mut value, &node_desc, "id", &identity, node.node)?;
+                let mut attributes = DynamicMessage::new(attr_desc.clone());
+                attributes.try_set_field_by_name("level", Value::U32(node.level))?;
+                value.try_set_field_by_name("attributes", Value::Message(attributes))?;
+                values.push(Value::Message(value));
+            }
+            result.try_set_field_by_name("unlock_nodes", Value::List(values))?;
+            let chip_desc = message_field(&desc, "consumed_chips", 5, true, Some("eve.shipadaption.Responsed.ConsumedChip"))?;
+            let mut values = Vec::with_capacity(consumed.len());
+            for chip in consumed {
+                let mut value = DynamicMessage::new(chip_desc.clone());
+                set_identifier(&mut value, &chip_desc, "type", i64::from(chip.type_id))?;
+                value.try_set_field_by_name("consumed_quantity", Value::U32(chip.consumed_quantity))?;
+                value.try_set_field_by_name("last_quantity", Value::U32(chip.last_quantity))?;
+                values.push(Value::Message(value));
+            }
+            result.try_set_field_by_name("consumed_chips", Value::List(values))?;
+        }
+        Response::Mission { identity, missions, active } => {
+            let mission_desc = message_field(&desc, "missions", 3, true, Some("eve.shipadaption.mission.UserMission"))?;
+            let attr_desc = message_field(&mission_desc, "attributes", 2, false, Some("eve.shipadaption.mission.Attributes"))?;
+            let mut values = Vec::with_capacity(missions.len());
+            for mission in missions {
+                let mut value = DynamicMessage::new(mission_desc.clone());
+                set_compound(&mut value, &mission_desc, "id", &identity, mission.node)?;
+                let mut attributes = DynamicMessage::new(attr_desc.clone());
+                let (name, status) = match mission.status {
+                    MissionStatus::Unlocked => ("unlocked", Value::Bool(true)),
+                    MissionStatus::Progress(progress) => ("mission_process", Value::U32(progress)),
+                };
+                attributes.try_set_field_by_name(name, status)?;
+                value.try_set_field_by_name("attributes", Value::Message(attributes))?;
+                values.push(Value::Message(value));
+            }
+            result.try_set_field_by_name("missions", Value::List(values))?;
+            if let Some(node) = active { set_compound(&mut result, &desc, "active_mission", &identity, node)?; }
+        }
+        Response::Progress { identity, node, added, last_progress } => {
+            set_compound(&mut result, &desc, "mission", &identity, node)?;
+            result.try_set_field_by_name("added", Value::U32(added))?;
+            result.try_set_field_by_name("last_progress", Value::U32(last_progress))?;
+        }
+        Response::Active { identity, node } => set_compound(&mut result, &desc, "mission", &identity, node)?,
         Response::User { chips, .. } => {
             let chip_desc = message_field(&desc, "chips", 3, true, Some("eve.shipadaption.user.Chip"))?;
             let mut values = Vec::with_capacity(chips.len());

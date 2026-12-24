@@ -101,8 +101,10 @@ pub(super) async fn run(ctx: &super::super::Context) {
         let hub = crate::chat::Hub::new(&cfg.chat.domain, db.clone(), r.world.clone());
         let login = crate::handshake::Login { user_id: account, user_name: "event-bank".into(), role: 0, client_id: character, session_id: 1, language_id: "EN".into() };
         let mut client = Client::new(infinity_wire::conn::Conn::new(stream, address), cfg, db.clone(), sde.clone(), hub, r.world.clone(), login);
-        client.session.apply(vec![("charid", Value::Int(character)), ("shipid", Value::Int(ship)), ("solarsystemid", Value::Int(1))]);
+        client.session.apply(vec![("userid", Value::Int(account)), ("charid", Value::Int(character)), ("shipid", Value::Int(ship)), ("corpid", Value::Int(1)), ("solarsystemid", Value::Int(1)), ("solarsystemid2", Value::Int(1))]);
         r.world.register_pilot(character, client.notify_tx.clone());
+        r.world.set_online_session(character, infinity_core::session::OnlineSession::from_session(&client.session));
+        crate::services::crimewatch::safety::prime(db, character).await.expect("confirm pilot safety");
         let row = infinity_storage::dao::items::space_ships::FreeShip { item_id: ship, type_id: ship_type, owner_id: character, corporation_id: 1, alliance_id: -1, pos: [0.0; 3] };
         let mut prepared = crate::services::ship::balls::piloted(db, sde.clone(), &row, character, 0.0).await.unwrap();
         prepared.ball = ball(ship, ship_type, character, Some(character));
@@ -112,6 +114,7 @@ pub(super) async fn run(ctx: &super::super::Context) {
         let mut prepared = crate::services::ship::balls::unpiloted(db, sde.clone(), &row).await.unwrap();
         prepared.ball = ball(target, ship_type, character, None);
         r.world.with(1, move |s| prepared.install(s, |s, ball| s.add_persistent_ship(ball))).await.unwrap();
+        crate::services::tests::fixture::bind_cold(&r.world, 1, ship_type, &[(character, ship), (character, target)]).await;
         call(&mut client, "LinkWeapons", &[Value::Int(ship), Value::Int(guns[0]), Value::Int(guns[1])]).await;
         call(&mut client, "LinkWeapons", &[Value::Int(ship), Value::Int(guns[0]), Value::Int(guns[2])]).await;
         call(&mut client, "AddTarget", &[Value::Int(target)]).await;
@@ -134,8 +137,7 @@ pub(super) async fn run(ctx: &super::super::Context) {
         call(&mut client, "Overload", &[Value::Int(guns[0]), Value::Int(i64::from(overload))]).await;
         assert!(crate::services::effects::heat::overloaded_modules().contains(&guns[0]));
         // Consumption is actor-side now; the real debit reaches durable rows
-        // only through the snapshot batch. The original heat refusal still
-        // keeps the four completed cycle events.
+        // only through the snapshot batch.
         call(&mut client, "Activate", &[Value::Int(guns[0]), Value::str(&effect_name), Value::Int(target), Value::Int(2)]).await;
         super::idle(&r.world, 1, guns[0], duration * 2 + 15_000).await;
         r.world.flush_positions().await.unwrap();
@@ -176,8 +178,8 @@ pub(super) async fn run(ctx: &super::super::Context) {
     let (character, guns, effect) = result.unwrap();
     let events = ctx.events().await;
     let actual: Vec<_> = events[cursor..].iter().filter(|e| e["kind"] == "ModuleCycleEnded" && e["char_id"] == character).collect();
-    assert_eq!(actual.len(), 4, "{actual:?}");
-    for (event, module) in actual.iter().zip([guns[0], guns[1], guns[2], guns[0]]) {
+    assert_eq!(actual.len(), 5, "{actual:?}");
+    for (event, module) in actual.iter().zip([guns[0], guns[1], guns[2], guns[0], guns[0]]) {
         assert_eq!(event["module_item_id"], module);
         assert_eq!(event["effect_id"], effect);
         assert_eq!(event["outcome"], "completed");

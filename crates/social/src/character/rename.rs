@@ -1,5 +1,5 @@
-//! Granted character renames and characterRenameMgr chance queries.
-//! Mirrors character_rename_svc.py and the charMgr.Rename caller.
+//! Granted and inventory-backed character renames and characterRenameMgr queries.
+//! Mirrors character_rename_svc.py, charMgr.Rename and userSvc.ActivateRenameCard.
 //! Uses game.characters and the shared name policy; host session and chat updates
 //! consume ProfileUpdate only after the managed transaction succeeds.
 use super::{names, runtime::{CharacterRuntime, Context}};
@@ -40,8 +40,7 @@ pub async fn rename<C: TransactionContext<R::Outbox>, R: CharacterRuntime>(
     c: &Context<'_, C, R>, name: &str, observers: &[i64],
 ) -> Result<ProfileUpdate, CallError> {
     let character = selected(c)?;
-    if !infinity_config::game().characters.rename_enabled { return Err(notify_error(text::RENAME_DISABLED)); }
-    if names::name_shape_code(name) != names::NAME_VALID { return Err(invalid_name()); }
+    validate_name(name)?;
     let name: Arc<str> = Arc::from(name);
     let observers: Arc<[i64]> = Arc::from(observers);
     let user = c.user_id;
@@ -52,21 +51,42 @@ pub async fn rename<C: TransactionContext<R::Outbox>, R: CharacterRuntime>(
         let details = dao::lock_selected(tx, character, user).await.map_err(db_err)?
             .ok_or_else(|| notify_error(text::INVALID_CHARACTER))?;
         if details.chances <= 0 { return Err(notify_error(text::RENAME_UNAVAILABLE)); }
-        if infinity_storage::dao::characters::creation::name_taken(tx, &name).await.map_err(db_err)? {
-            return Err(invalid_name());
-        }
-        let changed = dao::rename(tx, character, user, &name).await.map_err(rename_error)?
-            .ok_or_else(|| notify_error(text::RENAME_UNAVAILABLE))?;
-        let update = ProfileUpdate { character_id: character, name: changed.name,
-            gender_id: i64::from(changed.gender_id), bloodline_id: i64::from(changed.bloodline_id) };
-        outbox.notify_pilot(character, "OnRenameChanceByGMChanged", vec![Value::Bool(false)]);
-        let owner = owner_row(&update);
-        for &observer in observers.iter() {
-            outbox.notify_pilot(observer, "OnCfgDataChanged", vec![Value::str("eveowners"), owner.clone()]);
-        }
-        Ok(update)
+        rename_in(tx, outbox, character, user, &name, &observers, true).await
         })
     }, |update, outbox| std::future::ready(c.runtime.dispatch(update, outbox))).await
+}
+
+/// Shared name policy for both granted and inventory-backed renames.
+pub fn validate_name(name: &str) -> Result<(), CallError> {
+    if !infinity_config::game().characters.rename_enabled { return Err(notify_error(text::RENAME_DISABLED)); }
+    if names::name_shape_code(name) != names::NAME_VALID { return Err(invalid_name()); }
+    Ok(())
+}
+
+/// Caller holds the selected character row and supplies the payment authority.
+/// Inventory-backed callers consume their card in this same transaction.
+pub async fn rename_in(
+    tx: &(impl infinity_storage::Executor + ?Sized), outbox: &mut impl Notifications,
+    character: i64, user: i64, name: &str, observers: &[i64], use_chance: bool,
+) -> Result<ProfileUpdate, CallError> {
+    if infinity_storage::dao::characters::creation::name_taken(tx, name).await.map_err(db_err)? {
+        return Err(invalid_name());
+    }
+    let changed = if use_chance { dao::rename(tx, character, user, name).await }
+        else { dao::rename_by_card(tx, character, user, name).await }
+        .map_err(rename_error)?.ok_or_else(|| notify_error(text::RENAME_UNAVAILABLE))?;
+    let update = ProfileUpdate { character_id: character, name: changed.name,
+        gender_id: i64::from(changed.gender_id), bloodline_id: i64::from(changed.bloodline_id) };
+    if use_chance {
+        outbox.notify_pilot(character, "OnRenameChanceByGMChanged", vec![Value::Bool(false)]);
+    } else {
+        outbox.notify_pilot(character, "OnRenameChanceByItemChanged", vec![]);
+    }
+    let owner = owner_row(&update);
+    for &observer in observers {
+        outbox.notify_pilot(observer, "OnCfgDataChanged", vec![Value::str("eveowners"), owner.clone()]);
+    }
+    Ok(update)
 }
 
 /// Caller supplies authenticated roles, never a role value from RPC arguments.

@@ -3,6 +3,7 @@
 //! game.skyhook_reagents and game.skyhook_settings. Policy and effects belong to services.
 mod rows;
 mod state;
+pub mod replacement;
 pub mod settings;
 pub mod stock;
 pub use rows::{SkyhookRow, StockRow, SettingsRow};

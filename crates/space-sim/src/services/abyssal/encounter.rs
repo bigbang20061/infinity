@@ -1,6 +1,8 @@
 //! Frozen room realization through the ordinary NPC producer and actor admission.
 //! No root or child is rerolled; durable object IDs map in ascending order onto
 //! NPC slots followed by scenery slots. Accepted deaths alone clear objectives.
+//! Roots inherit the run's frozen provenance and child waves inherit their
+//! controller's provenance; a missing historical marker stays unknown.
 use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
 use infinity_service::call::{CallError,db_err};
 use infinity_storage::dao::abyssal::{rooms,objects,types::{Run,ObjectKind as DurableKind}};
@@ -17,6 +19,8 @@ pub(crate) async fn activate(db:&Db,world:&Arc<World>,run:&Run,ordinal:i64)->Res
     if existing==Some((true,true)){return Ok(())}
     if existing.is_some_and(|(matches,_)|!matches)||(existing.is_none()&&row.activated){return Err(super::refusal(super::INVALID))}
     let content=crate::lua::retained_abyssal(&run.content_version,&run.content_digest)?;
+    let origin = run.fact_origin.as_deref().map(str::parse::<infinity_service::facts::FactOrigin>)
+        .transpose().map_err(|error| CallError::Internal(anyhow::anyhow!(error)))?;
     let plan:RunPlan=serde_json::from_value(run.sampled_plan.clone()).map_err(|e|CallError::Internal(e.into()))?;
     let plan=plan.rooms.into_iter().find(|room|room.ordinal==ordinal).ok_or_else(||super::refusal(super::INVALID))?;
     let object_rows:Vec<_>=objects::list(db,run.run_id).await.map_err(db_err)?.into_iter().filter(|o|o.room==ordinal).collect();
@@ -47,13 +51,13 @@ pub(crate) async fn activate(db:&Db,world:&Arc<World>,run:&Run,ordinal:i64)->Res
     for (slot,npc) in plan.npcs.iter().enumerate().filter(|(_,npc)|npc.controller_slot.is_none()) {
         let id=npc_ids[slot];
         if dead.contains(&id)||world.with(row.system_id,move|s|s.combat_membership_generation(id).is_some()).await==Some(true){continue}
-        spawn(db,world,row.system_id,npc_ids[slot],npc.type_id,npc.position,&content).await?;
+        spawn(db,world,row.system_id,npc_ids[slot],npc.type_id,npc.position,&content,origin).await?;
     }
     for (slot,object) in plan.objects.iter().enumerate() {
         let id=scenery_ids[slot];
         if dead.contains(&id)||world.with(row.system_id,move|s|s.contains(id)).await==Some(true){continue}
         if matches!(object.kind,ObjectKind::Cache|ObjectKind::Extraction|ObjectKind::Suppressor) {
-            spawn(db,world,row.system_id,id,object.type_id,object.position,&content).await?;
+            spawn(db,world,row.system_id,id,object.type_id,object.position,&content,origin).await?;
         } else {
             let mut ball=static_ball(world.sde(),id,object.type_id,object.position,object.kind==ObjectKind::Gate)?;
             if object.kind==ObjectKind::Gate {
@@ -73,7 +77,7 @@ pub(crate) async fn activate(db:&Db,world:&Arc<World>,run:&Run,ordinal:i64)->Res
     Ok(())
 }
 
-pub(crate) async fn spawn(db:&Db,world:&Arc<World>,system:i64,id:i64,type_id:i32,position:[f64;3],content:&crate::lua::content::abyssal::model::CompiledAbyssContent)->Result<(),CallError> {
+pub(crate) async fn spawn(db:&Db,world:&Arc<World>,system:i64,id:i64,type_id:i32,position:[f64;3],content:&crate::lua::content::abyssal::model::CompiledAbyssContent,origin:Option<infinity_service::facts::FactOrigin>)->Result<(),CallError> {
     let data=world.sde().types.get(type_id).ok_or_else(||CallError::Internal(anyhow::anyhow!("Abyss NPC type missing")))?;
     let projection=content.types.get(&type_id).ok_or_else(||CallError::Internal(anyhow::anyhow!("Abyss compiled NPC missing")))?;
     use infinity_core::consts::dogma::{ATTR_SHIELD_CAPACITY,ATTR_ARMOR_HP,ATTR_STRUCTURE_HP};
@@ -82,7 +86,7 @@ pub(crate) async fn spawn(db:&Db,world:&Arc<World>,system:i64,id:i64,type_id:i32
         projection.initial_armor_damage.map(|v|if capacities[1]>0.0{1.0-v/capacities[1]}else{0.0}).unwrap_or(1.0),
         projection.initial_hull_damage.map(|v|if capacities[2]>0.0{1.0-v/capacities[2]}else{0.0}).unwrap_or(1.0)];
     // Encounter bodies are unowned; HOSTILE_TO_ALL is the brain's targeting policy.
-    crate::services::combat::npc::restore(db,world,system,data,infinity_core::consts::OWNER_UNOWNED,id,position,health).await?;
+    crate::services::combat::npc::restore(db,world,system,data,infinity_core::consts::OWNER_UNOWNED,id,position,health,origin).await?;
     Ok(())
 }
 

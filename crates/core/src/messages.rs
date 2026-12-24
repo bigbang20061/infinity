@@ -19,7 +19,10 @@ pub mod sovereignty;
 pub mod skyhooks;
 pub mod mercenary_dens;
 pub mod void_space;
-pub mod random_jump;
+/// randomJump/client/randomJumpController.py: structured filament refusal.
+pub const MSG_RANDOM_JUMP_ERROR: &str = "RandomJumpError";
+/// `randomJumpController.py`: expired filament consumption refusal.
+pub const MSG_CANT_CONSUME_EXPIRED_JUMP_FILAMENT: &str = "CantConsumeExpiredJumpFilament";
 pub mod shipcaster;
 pub mod pvp_filaments;
 pub mod platform;
@@ -128,14 +131,11 @@ pub mod wars;
 pub mod ship_skins;
 pub mod ship;
 pub mod ship_stance;
-
 /// Invalid structure deployment or lifecycle command.
 pub const STRUCTURE_OPERATION_INVALID: &str = "无效的结构操作请求。";
-
 // Client moderation UserError catalogue keys.
 pub const MSG_BANNED_WORDS_DOWN: &str = "BannedWordsDown";
 pub const MSG_LOCATION_NAME_INVALID_BANNED_WORD: &str = "LocationNameInvalidBannedWord";
-
 // Client fitting and online UserError catalogue keys.
 pub const MSG_FITTING_HAS_SKILL_PREREQUISITES: &str = "FittingHasSkillPrerequisites";
 pub const MSG_ONLINE_HAS_SKILL_PREREQUISITES: &str = "OnlineHasSkillPrerequisites";

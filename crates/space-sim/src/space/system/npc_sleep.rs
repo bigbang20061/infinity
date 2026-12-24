@@ -3,6 +3,8 @@
 //! the owning `World`; the same system's next cold load installs it before the
 //! first scene publication. Payloads are moved wholesale, never cloned,
 //! serialized or carried across a restart, and never rebuilt from spawn tables.
+//! Restorable faction-warfare hubs are not NPCs: their condition checkpoints
+//! before stop, while only the exact brain-owned combat records enter sleep.
 
 use super::*;
 use infinity_sde::Sde;
@@ -63,8 +65,9 @@ impl System {
             return None;
         }
         if let Some(reason) = self.npc_sleep_internals_blocked() { return Some(reason); }
-        if self.actor_combat.len() != self.brains.len()
-            || self.actor_combat.iter().any(|(&id, record)| !self.brains.contains_key(&id) || !record_sleepable(record)) {
+        if self.brains.keys().any(|id| !self.actor_combat.contains_key(id))
+            || self.actor_combat.iter().any(|(&id, record)| !record_sleepable(record)
+                || (!self.brains.contains_key(&id) && !self.facwar_restorable_combat(id))) {
             return Some("actor_combat");
         }
         for &id in self.brains.keys() {
@@ -100,8 +103,9 @@ impl System {
             return Ok(None);
         }
         if let Some(reason) = self.npc_sleep_internals_blocked() { return Err(reason); }
-        if self.actor_combat.len() != self.brains.len()
-            || self.actor_combat.iter().any(|(&id, record)| !self.brains.contains_key(&id) || !record_sleepable(record)) {
+        if self.brains.keys().any(|id| !self.actor_combat.contains_key(id))
+            || self.actor_combat.iter().any(|(&id, record)| !record_sleepable(record)
+                || (!self.brains.contains_key(&id) && !self.facwar_restorable_combat(id))) {
             return Err("actor_combat");
         }
         let mut survivors = Vec::with_capacity(self.brains.len());
@@ -109,10 +113,16 @@ impl System {
             let Some(ball) = self.balls.remove(&id) else { return Err("npc_ball") };
             survivors.push(ball);
         }
+        let actor_combat = if self.actor_combat.len() == self.brains.len() {
+            std::mem::take(&mut self.actor_combat)
+        } else {
+            let brains = &self.brains;
+            self.actor_combat.extract_if(|id, _| brains.contains_key(id)).collect()
+        };
         Ok(Some(SleepingNpcs {
             survivors,
             brains: std::mem::take(&mut self.brains),
-            actor_combat: std::mem::take(&mut self.actor_combat),
+            actor_combat,
             groups: std::mem::take(&mut self.groups),
             member_groups: std::mem::take(&mut self.member_groups),
             combat_facts: self.combat_facts.take(),

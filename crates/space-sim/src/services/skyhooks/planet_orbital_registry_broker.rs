@@ -1,6 +1,6 @@
 //! `planetOrbitalRegistryBroker` settings and identity-dependent tax queries.
 //! Mirrors `orbitalConfiguration.py` and `importExportUI.py`; settings persist in
-//! `game.skyhook_settings`. PI imports and exports are deliberately not implemented.
+//! `game.skyhook_settings`. The bound inventory settles the same live quote.
 use crate::client::Client;
 use infinity_service::{call::{Call, CallResult}, identity::Identity, values::{keyval, value_field}};
 use infinity_storage::dao::skyhooks::SettingsRow;
@@ -14,7 +14,7 @@ fn number(value: &Value) -> Result<f64, infinity_service::call::CallError> {
     match value { Value::Float(value) if value.is_finite() => Ok(*value), Value::Int(value) => Ok(*value as f64), _ => Err(invalid()) }
 }
 
-pub(super) fn encode(settings: &SettingsRow) -> Value {
+pub(crate) fn encode(settings: &SettingsRow) -> Value {
     Value::tuple([
         Value::Int(settings.reinforce_hour),
         keyval(TAX_KEYS.into_iter().zip(settings.tax_rates.iter().map(|rate| rate.map_or(Value::None, Value::Float)))),
@@ -23,7 +23,7 @@ pub(super) fn encode(settings: &SettingsRow) -> Value {
     ])
 }
 
-pub(super) fn decode(args: &[Value]) -> Result<SettingsRow, infinity_service::call::CallError> {
+pub(crate) fn decode(args: &[Value]) -> Result<SettingsRow, infinity_service::call::CallError> {
     let [item, Value::Int(hour), taxes, standing, alliance, standings, acl] = args else { return Err(invalid()) };
     let mut tax_rates = [None; TAX_KEYS.len()];
     for (rate, key) in tax_rates.iter_mut().zip(TAX_KEYS) {
@@ -38,7 +38,10 @@ pub(super) async fn run(c: &Client, call: &Call<'_>) -> CallResult {
     let identity = Identity::from_session(&c.session);
     match (call.method, call.args) {
         ("GetSettingsInfo", [item]) => super::settings::get(resources(c), identity, positive(item)?).await.map(|settings| encode(&settings)),
-        ("GetTaxRate", [item]) => super::settings::tax(resources(c), identity, positive(item)?).await.map(|rate| rate.map_or(Value::None, Value::Float)),
+        ("GetTaxRate", [item]) => {
+            super::rpc::location(c,call)?;
+            super::settings::tax(resources(c), identity, positive(item)?).await.map(|rate| rate.map_or(Value::None, Value::Float))
+        }
         ("UpdateSettings", args) => {
             let settings = decode(args)?;
             super::settings::update(resources(c), identity, settings.item_id, settings).await?;

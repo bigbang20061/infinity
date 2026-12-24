@@ -3,6 +3,7 @@
 
 // Jump-clone station service native UserError catalogue keys.
 pub const MSG_STANDINGS_RESTRICTION_GENERIC: &str = "StandingsRestrictionGeneric";
+pub const MSG_STANDINGS_RESTRICTION_CORPORATION_GENERIC: &str = "StandingsRestrictionCorporationGeneric";
 pub const MSG_NOT_IN_RIGHT_MILITIA_UNABLE_TO_USE_SERVICE: &str = "NotInRightMilitiaUnableToUseService";
 pub const MSG_JUMP_CHECK_WILL_LOSE_EXISTING_CLONE: &str = "JumpCheckWillLoseExistingClone";
 pub const INVALID_ARGUMENTS: &str = "远距克隆请求参数无效。";

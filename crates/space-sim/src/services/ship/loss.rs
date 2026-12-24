@@ -22,6 +22,9 @@
 //! An admitted ordinary Abyss loss uses the same medical lock union and home
 //! rebirth for a hull and its body together, with no escape-bay or space capsule.
 //! Its exact frozen member identity becomes lost in that same transaction.
+//! Natural hostile-militia most-damage credit and daily statistics commit with
+//! the physical loss, using accepted contribution identities for attackers
+//! and the actor's destruction-time identity for the victim.
 use infinity_core::consts::{FLAG_FRIGATE_ESCAPE_BAY, IX_FLAG, IX_LOCATION_ID, TYPE_CAPSULE};
 use infinity_storage::dao::{characters::selection, items::{boarding, creation, loading::ItemQuery, ship as item_dao}};
 use {infinity_storage::Executor, crate::db::outbox::{Outbox, SourceKey}};
@@ -38,6 +41,7 @@ pub(crate) mod facts;
 pub(crate) mod medical;
 pub(crate) mod drops;
 mod corpse;
+mod facwar;
 pub(in crate::services) mod manifest;
 
 /// Decode the canonical inventory notification so snapshot drift keeps its stale contract.
@@ -461,15 +465,16 @@ pub(in crate::services) async fn destroy_ship_in_transaction<X: From<OnlineChang
     let payout = infinity_economy::insurance::ship_destroyed_in(ex, outbox, sde, ship, now).await?;
     let valuation = facts::valuation(ship_type, &lost, &prices, observed_at, payout)?;
     let event = facts::events(outbox, ship, killmail_id, input.victim, input.context, now, input.conflict, &input.source, &input.contributions, valuation);
+    facwar::settle(ex, outbox, &event, &input.contributions).await?;
 
     let rights = infinity_core::poison::lock_or_exit(input.pending.rights.lock())
         .ok_or_else(|| CallError::Internal(anyhow::anyhow!("loss rights unavailable")))?;
     let debris = if capsule {
         corpse::create(ex, sde, ship, identity.char_id, system, input.position, now,
-            killmail_id, definitions.debris_lifetime_seconds()).await?
+            killmail_id, definitions.debris_lifetime_seconds(), input.context.faction_id).await?
     } else {
         manifest::create_debris(ex, sde, ship, ship_type, identity.char_id, system,
-            input.position, now, killmail_id, &rights, definitions.debris_lifetime_seconds()).await?
+            input.position, now, killmail_id, &rights, definitions.debris_lifetime_seconds(), input.context.faction_id).await?
     };
     manifest.settle_fighters(ex, now).await?;
     item_dao::delete_lost(ex, ship, &manifest.retained()).await.map_err(db_err)?;

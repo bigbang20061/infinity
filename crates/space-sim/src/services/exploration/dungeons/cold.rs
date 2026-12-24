@@ -4,6 +4,7 @@
 //! Wormhole indexing belongs to the connection-gated exploration loader, not
 //! this market-held cold-dungeon boundary; taking its gates here would invert
 //! the ordinary jump's connection-before-transfer lock order.
+//! NPC survivors inherit their stored instance birth provenance before admission.
 use super::*;
 
 pub(crate) struct Prepared {
@@ -39,6 +40,7 @@ pub(crate) async fn prepare(db: &Db, sde: &Sde, system: i64) -> Result<Prepared,
     let mut prepared = Prepared { regions: Vec::new(), balls: Vec::new() };
     for mut site in sites {
         if site.dungeon_id.is_none() { continue; }
+        if super::super::facwar::owns(&site) { continue; }
         if !super::instances::active(&site) { continue; }
         let definition = definition(&site)?;
         if site.in_space && !site.run.instantiated {
@@ -115,6 +117,9 @@ pub(crate) async fn prepare_npcs(db: &Db, world: &World, weak: std::sync::Weak<W
         && site.run.instance.is_some() && super::instances::active(site)).cloned().collect();
     let mut prepared = Encounters { waves: Vec::new(), rosters: Vec::new(), db: db.clone(), world: weak.clone() };
     for site in sites {
+        let origin = site.run.instance.as_ref().and_then(|instance| instance.fact_origin.as_deref())
+            .map(str::parse::<infinity_service::facts::FactOrigin>).transpose()
+            .map_err(|error| invalid(error))?;
         let definition = definition(&site)?;
         let mut roster = Vec::new();
         for wave in definition.waves.iter().filter(|wave| site.run.started.contains(&wave.key)
@@ -128,7 +133,7 @@ pub(crate) async fn prepare_npcs(db: &Db, world: &World, weak: std::sync::Weak<W
             let mut members = Vec::with_capacity(live.len());
             for member in live {
                 members.push(crate::services::combat::npc::prepare_cold(db, world, weak.clone(), law,
-                    system, definition.npc_corporation, member).await?);
+                    system, definition.npc_corporation, member, origin).await?);
             }
             prepared.waves.push(WaveInstall { site_id: site.id, key: wave.key.clone(), members,
                 ids: identities.into_iter().map(|identity| identity.0).collect() });

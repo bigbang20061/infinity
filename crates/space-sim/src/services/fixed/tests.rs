@@ -117,17 +117,12 @@ fn rw_nearest_stations_are_empty_and_only_exact_calls_are_claimed() {
 #[test]
 fn structure_empty_reads_preserve_client_shapes_and_exact_ownership() {
     let kwargs = Value::Dict(vec![]);
-    for (service, method) in [
-        ("structureSettings", "CharacterGetServices"),
-        ("structureGuests", "GetGuests"),
-    ] {
-        for id in [Value::None, Value::Int(i64::MAX)] {
-            let args = [id];
-            let call = Call { request: None, service, method, args: &args, kwargs: &kwargs, bound: false, bind_params: None };
-            let reply = station(&call).unwrap().unwrap();
-            let Value::Dict(entries) = marshal::loads(&marshal::dumps(&reply)).unwrap() else { panic!("expected dictionary") };
-            assert!(entries.is_empty());
-        }
+    for id in [Value::None, Value::Int(i64::MAX)] {
+        let args = [id];
+        let call = Call { request: None, service: "structureGuests", method: "GetGuests", args: &args, kwargs: &kwargs, bound: false, bind_params: None };
+        let reply = station(&call).unwrap().unwrap();
+        let Value::Dict(entries) = marshal::loads(&marshal::dumps(&reply)).unwrap() else { panic!("expected dictionary") };
+        assert!(entries.is_empty());
     }
     let call = Call { request: None, service: "structureHangarViewMgr", method: "GetMyHangarViewState", args: &[], kwargs: &kwargs, bound: false, bind_params: None };
     let reply = station(&call).unwrap().unwrap();
@@ -160,31 +155,29 @@ fn structure_empty_reads_preserve_client_shapes_and_exact_ownership() {
 fn closed_structure_calls_preserve_wire_shapes_and_refuse_actions() {
     let kwargs = Value::Dict(vec![]);
     for (service, method, expected) in [
-        ("structureSettings", "CharacterHasSetting", Value::Bool(false)),
-        ("structureSettings", "CharacterHasService", Value::Bool(false)),
         ("structureControl", "GetStructurePilot", Value::None),
         ("structureJumpBridgeMgr", "GetJbStructureDestination", Value::None),
         ("structureJumpBridgeMgr", "GetLinkedStructure", Value::None),
         ("structureAssetSafety", "GetStructuresICanDeliverTo", Value::tuple([Value::list([]), Value::None])),
         ("structureAssetSafety", "GetWrapNames", Value::Dict(vec![])),
-        ("structureProfiles", "GetProfiles", Value::list([])),
     ] {
         let call = Call { request: None, service, method, args: &[], kwargs: &kwargs, bound: false, bind_params: None };
         let reply = root(&call).unwrap().unwrap();
         assert_eq!(reply, expected, "{service}.{method}");
         assert_eq!(marshal::loads(&marshal::dumps(&reply)).unwrap(), expected);
     }
+    for method in ["RenameStructure", "Unanchor", "CancelUnanchor", "Anchor", "Unknown"] {
+        let call = Call { request: None, service: "structureDeployment", method, args: &[], kwargs: &kwargs, bound: false, bind_params: None };
+        assert!(root(&call).is_none(), "{method}");
+    }
     for (service, method) in [
-        ("structureSettings", "CharacterGetService"), ("structureSettings", "CharacterCheckService"),
-        ("structureDeployment", "RenameStructure"), ("structureDeployment", "Unanchor"),
-        ("structureDeployment", "CancelUnanchor"), ("structureDeployment", "Anchor"),
         ("structureDeliveries", "Deliver"), ("structureControl", "TakeControl"),
         ("structureControl", "ReleaseControl"), ("structureDocking", "Undock"),
         ("structureDocking", "Dock"), ("structureVulnerability", "UpdateReinforceTimesFromClient"),
         ("structureCargoDelivery", "DropOffItems"), ("structureAssetSafety", "MoveEjectTimeGM"),
         ("structureAssetSafety", "MoveSafetyWrapToStructure"), ("structureAssetSafety", "MovePersonalAssetsToSafety"),
         ("structureAssetSafety", "MoveCorpAssetsToSafety"), ("structureCynoBeaconMgr", "CmdBridgeToStructureBeacon"),
-        ("structureCynoBeaconMgr", "CmdGroupJumpToStructureBeacon"), ("structureProfiles", "CreateProfile"),
+        ("structureCynoBeaconMgr", "CmdGroupJumpToStructureBeacon"),
     ] {
         let call = Call { request: None, service, method, args: &[], kwargs: &kwargs, bound: false, bind_params: None };
         let infinity_service::call::CallError::User { msg, dict } = root(&call).unwrap().unwrap_err() else { panic!("expected refusal for {service}.{method}") };
@@ -193,9 +186,16 @@ fn closed_structure_calls_preserve_wire_shapes_and_refuse_actions() {
         let wire = infinity_service::values::user_error(&msg, dict);
         assert_eq!(marshal::loads(&marshal::dumps(&wire)).unwrap(), wire);
     }
-    for (service, method) in [("structureProfiles", "DeleteProfile"), ("structureControl", "BoardStructure"), ("structureCynoBeaconMgr", "CmdJumpToStructureBeacon"), ("structureSettings", "UnknownMethod"), ("other", "GetProfiles")] {
+    for (service, method) in [
+        ("structureControl", "BoardStructure"), ("structureCynoBeaconMgr", "CmdJumpToStructureBeacon"),
+        ("structureProfiles", "UnknownMethod"), ("structureSettings", "UnknownMethod"), ("other", "GetProfiles"),
+        ("structureProfiles", "GetProfiles"), ("structureProfiles", "CreateProfile"), ("structureProfiles", "DeleteProfile"),
+        ("structureSettings", "CharacterHasSetting"), ("structureSettings", "CharacterHasService"),
+        ("structureSettings", "CharacterGetServices"), ("structureSettings", "CharacterGetService"), ("structureSettings", "CharacterCheckService"),
+        ("corpRegistry", "GetStructureReinforceDefault"), ("corpRegistry", "DoesMyCorpAcceptStructures"),
+    ] {
         let call = Call { request: None, service, method, args: &[], kwargs: &kwargs, bound: false, bind_params: None };
-        assert!(root(&call).is_none());
+        assert!(universe(&call).is_none() && station(&call).is_none() && root(&call).is_none(), "{service}.{method}");
     }
 }
 
@@ -252,17 +252,8 @@ fn starbase_boundary_has_exact_ownership_and_wire_shapes() {
     for method in methods {
         let args = if method == "GetControlTowers" { vec![] } else { vec![Value::Int(1)] };
         let call = Call { request: None, service: "posMgr", method, args: &args, kwargs: &kwargs, bound: false, bind_params: None };
-        if method == "GetControlTowers" {
-            let value = root(&call).unwrap().unwrap();
-            assert_eq!(value, Value::list([]));
-            assert_eq!(marshal::loads(&marshal::dumps(&value)).unwrap(), value);
-        } else {
-            let infinity_service::call::CallError::User { msg, dict } = root(&call).unwrap().unwrap_err() else { panic!("expected refusal for {method}") };
-            assert_eq!(msg, infinity_core::messages::MSG_CUSTOM_NOTIFY);
-            assert_eq!(dict, vec![("notify".into(), Value::unicode(infinity_core::messages::structures::STARBASE_UNAVAILABLE))]);
-            let wire = infinity_service::values::user_error(&msg, dict);
-            assert_eq!(marshal::loads(&marshal::dumps(&wire)).unwrap(), wire);
-        }
+        assert!(root(&call).is_none(), "tower queries must reach their live authority");
+        assert!(crate::services::starbases::handles(method));
         let other = Call { request: None, service: "other", method, args: &args, kwargs: &kwargs, bound: false, bind_params: None };
         assert!(root(&other).is_none(), "{method}");
     }

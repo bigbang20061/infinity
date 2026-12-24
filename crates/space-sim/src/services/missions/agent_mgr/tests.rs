@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "tests-ships")]
 mod space_agent_warp;
 
+mod clone_grade;
 #[tokio::test]
 #[ignore = "requires INFINITY_TEST_DATABASE_URL pointing to an initialized dedicated test database with SDE"]
 async fn epic_journal_dispatch_matches_loaded_rows_for_bound_and_unbound_calls() {

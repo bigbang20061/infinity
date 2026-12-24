@@ -8,6 +8,7 @@ use infinity_service::call::db_err;
 use marshal::Value;
 
 mod runtime;
+mod cards;
 mod settings;
 pub(crate) mod profile_updates;
 #[cfg(all(test, feature = "tests-services"))]
@@ -27,6 +28,7 @@ mod station;
 fn char_id(c: &Client) -> i64 { c.session.int("charid").unwrap_or(0) }
 
 pub async fn dispatch(c: &mut Client, call: &Call<'_>) -> Option<CallResult> {
+    if let Some(result) = cards::dispatch(c, call).await { return Some(result); }
     if let Some(result) = settings::dispatch(c, call).await { return Some(result); }
     if let Some(result) = home_station::dispatch(c, call).await { return Some(result); }
     if let Some(result) = station::dispatch(c, call).await { return Some(result); }
