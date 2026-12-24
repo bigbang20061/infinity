@@ -1,0 +1,21 @@
+{
+  "version": "1",
+  "beacon_type_id": 10645,
+  "gate_type_id": 17831,
+  "ess_type_id": 55914,
+  "owner_id": 1,
+  "outer_offset_m": [100000000000, 100000000000, 100000000000],
+  "gate_offset_m": 5000,
+  "inner_offset_m": 32000000,
+  "arrival_surface_distance_m": 20000,
+  "gate_denied_typelist": 135,
+  "link_allowed_typelist": 231,
+  "gate_activation_attribute": 154,
+  "field_radius_m": 75000,
+  "link_range_m": 10000,
+  "bubble_immunity_exempt": false,
+  "deny_cloak": true,
+  "deny_cyno": true,
+  "deny_filament": true,
+  "deny_deployables": true
+}

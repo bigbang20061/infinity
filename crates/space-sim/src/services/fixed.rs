@@ -1,0 +1,440 @@
+//! Constant replies for unmodelled remote services.
+//! Mirrors client remote-service calls; no database or state is accessed.
+//! Stateful and argument-dependent services are handled by their feature modules;
+//! personal contact label management and corporation item lockdown votes are unsupported.
+//! Encoded-item decoding is refused until media decoding is modelled. Item-locking
+//! queries retain their empty-dictionary and mutable-set compatibility replies.
+//! `eve/client/script/ui/services/ccSvc.py` uses an empty QA starter-system list
+//! to retain ordinary allocation; QA overrides are unavailable.
+//! `eve/client/script/ui/shared/neocom/petitionWindow.py` receives no character
+//! choices before selection; this does not implement the rest of petitions.
+//! Corporate mining observers and structure ledger history are not modelled;
+//! their queries return empty lists.
+//! External phone binding, binding state and rewards are unsupported; the
+//! binding-success callback does not establish binding state.
+//! Structure guests and hangar views receive an empty guest list and default
+//! display. Unsupported structure actions are refused, not simulated.
+//! Single-track login campaigns are closed; seasonal login campaigns remain separate.
+//! `loginrewards/client/loginCampaignService.py` receives no campaign or claim.
+//! Inventory configuration and item-price writes/reads are explicitly refused;
+//! crystal damage is handled by the inventory feature module.
+//! Faction-war membership, statistics and occupation belong to their feature owners.
+//! Shipcaster projector lists remain empty; construction and travel are unavailable.
+//! ESS banking reads and persisted payouts belong to `services::ess`; physical
+//! main/reserve links and reserve unlocking remain explicitly unavailable here.
+//! Fighter tube, movement, recall, abandon and scoop calls are owned by the
+//! fighter Lua package; ability slot actions, warp vectors and positional
+//! superweapon activations are refused; their gameplay is not modelled.
+//! `lpStoreSvc.py` receives no nearest RW stations; RW gameplay is not modelled.
+//! Moon extraction, structure compression and automatic moon drilling are
+//! unavailable; closed reads return empty shapes and actions are refused.
+//! The automatic miner window closes on a details refusal without starting updates.
+//! `eve/client/script/ui/inflight/moonmining.py` receives an empty tower list;
+//! tower settings, permissions, moon and fuel factor are refused, not modelled.
+//! World-task and custom Agency catalogues are empty; task actions and content
+//! travel are unavailable. Tale consumers receive no active event tales.
+//! Operations progress is empty and no category is active; unmodelled tutorial
+//! queries and actions are refused rather than reporting fabricated success.
+//! `operationDestinationController.py` and `taskObjectiveData.py` receive no
+//! tutorial scene destination or site; `scenarioMgr.py` cannot open the editor.
+//! Tutorial instances and the level editor are not modelled.
+//! Void-space, random filament and starter shipcaster travel are unavailable;
+//! readiness and interference display replies carry no travel authorization.
+//! `void_space_service.py` and `solarsystemInterferenceSvc.py` consume these replies.
+//! `surveySvc.py` and `pvpFilamentSvc.py` receive closed survey and event
+//! states; rewards, events and queues are not modelled or persisted.
+//! Event details are unreachable without event data and remain unhandled.
+//! `eveguard_service.py`, `unisdk_svc.py`, `apigateway.py` and character
+//! selection receive closed platform compatibility replies. External guard,
+//! authentication, payment and RMT services are not implemented.
+//! Face verification (`faceVerify/client/faceverify_svc.py`) and webview
+//! authentication (`minigame/client/ceve_mahjong.py`) are refused without
+//! issuing identity state or proofs; their external platform services are unavailable.
+//! `reportSvc.py`, `petitionWindow.py`, `petition.py`, `help.py`, and
+//! `notificationCenter.py` receive closed support compatibility replies without
+//! data sources or state. Reports and ticket actions are refused; no support
+//! backend or external links exist.
+//! Account actions, reports, votes and QA mutations are refused without state;
+//! account identity and character energy reads remain unhandled.
+//! Seasonal progress and battlepass content are absent; no seasonal callbacks
+//! or milestone timers are sent. Delayed reward groups are empty, while
+//! seasonal data reload and ticket redemption are refused.
+//! The Serenity reply preserves the legacy display and is not a region setting.
+//! NES introduction remains inactive; raffle seeding and ticket injection are
+//! refused. Paid offers, cloud computing and their external backends are not modelled.
+//! The monetization user request is a compatibility acknowledgement, not user data.
+//! The tournament referee catalogue is empty: no tournament or system can be
+//! selected, and competitive tournament gameplay and ban notifications are not modelled.
+//! `dungeoneditor.py` receives no editor rooms or palette, while `sovSvc.py`
+//! retains its empty constellation LP Rowset. `mapFilterIncursion.py` and
+//! character combat logs receive no incursion or Brawl entries. Character
+//! customization validation stays disabled; none of these replies creates state.
+
+use infinity_service::values::{keyval, rowset}; use infinity_service::call::{notify_error, Call, CallResult};
+use marshal::Value;
+/// storylines/common/nes_intro_constants.py: NesIntroState.UNSET.
+const NES_INTRO_UNSET: i64 = 0;
+/// Closed-display server policy: the current interference level is zero.
+const CLOSED_INTERFERENCE_LEVEL: f64 = 0.0;
+/// Closed-display server policy: no decay tick has occurred.
+const CLOSED_INTERFERENCE_LAST_DECAY_TICK_TIMESTAMP: i64 = 0;
+/// Closed-display server policy: use a positive decrease per decay tick;
+/// the constructor in `solarsystemInterferenceState.py` checks that it is > 0.
+const CLOSED_INTERFERENCE_DECREASE_PER_DECAY_TICK: f64 = 1.0;
+/// Closed-display server policy: use a positive decay tick period;
+/// the constructor in `solarsystemInterferenceState.py` checks that it is > 0.
+const CLOSED_INTERFERENCE_DECAY_TICK_PERIOD: i64 = 1;
+/// Closed-display server policy: the maximum interference level is one.
+const CLOSED_INTERFERENCE_MAX_LEVEL: f64 = 1.0;
+/// Closed-display server policy: the quiescent interference level is zero.
+const CLOSED_INTERFERENCE_QUIESCENT_LEVEL: f64 = 0.0;
+
+
+/// CPython 2.7 code flags: CO_OPTIMIZED | CO_NEWLOCALS | CO_NOFREE.
+const SETTINGS_CODE_FLAGS: i32 = 0x43;
+/// CPython 2.7 bytecode for BUILD_MAP 0; RETURN_VALUE.
+const SETTINGS_CODE_BYTES: &[u8] = &[0x69, 0x00, 0x00, 0x53];
+/// CPython 2.7 `marshal.dumps(code)` for `def SettingsInfo(): return {}`.
+/// carbonui settingsSvc.UpdateSettingsStatistics loads it into a function and calls it.
+fn settings_info_code() -> Vec<u8> {
+    fn i32le(out: &mut Vec<u8>, v: i32) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    fn s(out: &mut Vec<u8>, b: &[u8]) {
+        out.push(b's');
+        i32le(out, b.len() as i32);
+        out.extend_from_slice(b);
+    }
+    fn empty_tuple(out: &mut Vec<u8>) {
+        out.push(b'(');
+        i32le(out, 0);
+    }
+    let mut o = vec![b'c'];
+    i32le(&mut o, 0); // argcount
+    i32le(&mut o, 0); // nlocals
+    i32le(&mut o, 1); // stacksize
+    i32le(&mut o, SETTINGS_CODE_FLAGS);
+    s(&mut o, SETTINGS_CODE_BYTES);
+    o.push(b'(');
+    i32le(&mut o, 1);
+    o.push(b'N'); // consts = (None,)
+    empty_tuple(&mut o); // names
+    empty_tuple(&mut o); // varnames
+    empty_tuple(&mut o); // freevars
+    empty_tuple(&mut o); // cellvars
+    s(&mut o, b"infinity-emu"); // filename
+    s(&mut o, b"SettingsInfo"); // name
+    i32le(&mut o, 1); // firstlineno
+    s(&mut o, b""); // lnotab
+    o
+}
+/// Client kiring.common.const.ANTI_ADDICTION_PASS_CODE.
+const ANTI_ADDICTION_PASS_CODE: i64 = 201;
+
+pub(super) fn universe(call: &Call<'_>) -> Option<CallResult> {
+    let history_header = ["solarSystemID", "value1", "value2", "value3"];
+    Some(Ok(match (call.service, call.method) {
+        ("nes_intro", "get_nes_intro_state") => Value::Int(NES_INTRO_UNSET),
+        ("taleMgr", "get_active_tales_by_template" | "GetGlobalWorldEventTales") => Value::list([]),
+        // dungeoneditor.py iterates room tuples and checks for a plain palette dict.
+        ("dungeon", "DEGetRooms") => Value::list([]),
+        ("dungeon", "DEGetRoomObjectPaletteData") => Value::Dict(vec![]),
+        // sovSvc.py calls .Index('solarSystemID') on this Rowset.
+        ("map", "GetConstellationLPData") => rowset(&["solarSystemID"], vec![]),
+        ("map", "GetSystemsInIncursions") => Value::list([]),
+        ("map", "GetDeadspaceComplexMap") | ("map", "GetDeadspaceAgentsMap") => Value::None,
+        ("map", "GetIndustryJobsOverLast") => rowset(&history_header, vec![]),
+        ("map", "GetInsurgencySystem") => Value::list([]),
+        // shipcasterSvc iterates these lists; closed projectors have no pads or factions.
+        ("shipCasterLandingPadMgr", "GetFactionLandingPads" | "GetAllLandingPads")
+        | ("shipCasterLauncherMgr", "GetFactionsWithShipcaster") => Value::list([]),
+        ("map", "GetAllRoamingWeatherSystems") => Value::Dict(vec![]),
+        ("map", "GetEdencomMinorVictorySystems") | ("map", "GetEdencomFortressSystems") => {
+            Value::list([])
+        }
+        // {solarSystemID: [instances] or count}; the Agency's anomaly trackers iterate these
+        // as dicts and add the current system's sites from the sensor overlay themselves.
+        ("dungeonInstanceCacheMgr", _) => Value::Dict(vec![]),
+
+        // ---- wallet ----
+        ("rewardMgr", "GetRewardLPLogs") => Value::list([]),
+        ("rewardMgr", "GetDelayedRewardsByGroupIDs") => Value::Dict(vec![]),
+        // Developer location search has no modelled group lookup.
+        ("lookupSvc", "LookupLocationsByGroup") => Value::list([]),
+        // Developer character search has no modelled generic lookup.
+        ("lookupSvc", "LookupCharacters") => Value::list([]),
+        // Developer corporation search has no modelled generic lookup.
+        ("lookupSvc", "LookupCorporations") => Value::list([]),
+        // Developer faction search has no modelled generic lookup.
+        ("lookupSvc", "LookupFactions") => Value::list([]),
+
+        // ---- mail, notifications, contracts ----
+        ("map", "GetIncursionGlobalReport") => Value::list([]),
+        // md5(str([])): the client's cached (empty) flagged-site list is current.
+        ("browserLockdownSvc", "GetFlaggedSitesHash") => Value::str("d751713988987e9331980363e24189ce"),
+        ("browserLockdownSvc", "GetFlaggedSitesList") => Value::list([]),
+        ("charMgr", "GetPrivateInfoOnCorpChange") => Value::None,
+
+        // ---- agency / job board ----
+        ("dungeonExplorationMgr", "GetMyEscalatingPathDetails") => Value::list([]),
+        // An NPC corporation's market supply and demand (typeID, sellPrice, buyPrice...): none traded.
+        ("corporationSvc", "GetCorpInfo") => Value::list([]),
+        _ => return None,
+    }))
+}
+
+pub(super) fn station(call: &Call<'_>) -> Option<CallResult> {
+    let int = Value::Int;
+    let empty_dict = || Value::Dict(vec![]);
+    Some(Ok(match (call.service, call.method) {
+        ("seasonManager", "get_season_data_for_character") => Value::None,
+        // (jumpActivation, jumpFatigue, lastUpdated)
+        ("petitioner", "GetUnreadMessages") => Value::list([]),
+        // No external help centre: the help window keeps the in-game petition flow.
+        ("petitioner", "IsZendeskEnabled") | ("petitioner", "IsZendeskSwapEnabled") => Value::Bool(false),
+        ("shipCosmeticsMgr", "GetEnabledCosmetics") => empty_dict(),
+        ("keeper", "GetCurrentDungeonForCharacter") => Value::None,
+        ("scanMgr", "SignalTrackerRegister") => Value::None,
+        // (solarSystemID, campaignSnapshot): no insurgency here. The system must match the
+        // session's or the client asks again.
+        ("userSvc", "GetMultiCharactersTrainingSlots") => empty_dict(),
+        ("securityMgr", "get_modified_systems") => empty_dict(),
+        // Placebo-signed CPython code object: (marshalled code, 0)
+        ("charMgr", "GetSettingsInfo") => Value::tuple([Value::str(settings_info_code()), int(0)]),
+        ("charMgr", "LogSettings") => Value::None,
+        ("ProjectDiscovery", "initialize_tutorial_status") => Value::Bool(true),
+        // Analysis Kredits (the LP store's Project Discovery currency).
+        ("ProjectDiscovery", "get_player_analysis_kredits") => int(0),
+        // Compatibility acknowledgements; no monetization user data or notification is supplied.
+        ("monetizationMgr", "CallUserRequested") | ("exchangeShopMgr", "CallExchangeShopOpened") => Value::None,
+        ("milestoneMgr", "ProcessCharacterLogon") => Value::None,
+        ("structureGuests", "GetGuests") => empty_dict(),
+        // modularHangarBehaviours.UpdateStructureState reads three damage slots,
+        // converts booleans to floats and uses optional timer fields.
+        ("structureHangarViewMgr", "GetMyHangarViewState") => keyval([
+            ("upkeepState", Value::None),
+            ("operatingState", Value::None),
+            ("damageState", Value::tuple([Value::Float(1.0), Value::Float(1.0), Value::Float(1.0)])),
+            ("timerProgress", Value::None),
+            ("timerIsProgressing", Value::Bool(false)),
+            ("timerIsPaused", Value::Bool(false)),
+            ("timerEndAt", Value::None),
+        ]),
+        ("activityMgr", "GetActivityBadgeStatuses") => Value::list([]),
+        ("activityMgr", "ActivitySeen") => Value::None,
+        ("operationsManager", "can_character_play_the_tutorial") => Value::Bool(false),
+        ("insurgencySolarsystem", "GetAllVisibleCampaigns") => Value::list([]),
+        ("battlepassSeasonMgr", "CallSeasonDataRequested") => Value::None,
+        ("clientStatLogger", _) => Value::None,
+        // [ownerID, itemID, operationID, stationTypeID]
+        _ => return None,
+    }))
+}
+
+/// Fixed answers that originally preceded feature dispatch.
+pub(super) fn root(call: &Call<'_>) -> Option<CallResult> {
+    let s = Value::str;
+    Some(match (call.service, call.method) {
+        // Must precede the charUnboundMgr wildcard; no validation switch is stored.
+        ("charUnboundMgr", "ToggleValidation") => Ok(Value::Bool(false)),
+        ("tourneyMgr", "GetTourneySetup") => Ok(Value::Tuple(vec![
+            Value::Dict(vec![]), Value::Dict(vec![]), Value::List(vec![]),
+        ])),
+        ("raffleMgr", "QA_SeedRaffles") => Err(notify_error(infinity_core::messages::raffles::SEEDING_UNAVAILABLE)),
+        ("gachaMgr", "InjectTickets") => Err(notify_error(infinity_core::messages::gacha::TICKET_INJECTION_UNAVAILABLE)),
+        ("seasonManager", "reload_fsd_data") => Err(notify_error(infinity_core::messages::season::ACTION_UNAVAILABLE)),
+        ("bluebirdIndustryMgr", "RedeemTicket") => Err(notify_error(infinity_core::messages::bluebird::TICKET_REDEMPTION_UNAVAILABLE)),
+        ("ingamereport", "report_inappropriate_language" | "report_offensive_mail"
+            | "report_macro_use" | "report_questionable_transaction"
+            | "report_inappropriate_character_name" | "report_exploit_abuse"
+            | "report_gambling" | "report_other" | "report_protection_of_minors") =>
+            Err(notify_error(infinity_core::messages::support::REPORT_UNAVAILABLE)),
+        ("petitioner", "MayPetition" | "CreatePetition" | "UpdatePetitionRating"
+            | "AddPetitionRating" | "PetitioneeChat" | "PetitionerChat"
+            | "DeletePetition" | "CancelPetition" | "ClosePetition" | "UnClaimPetition"
+            | "EscalatePetition" | "ClaimPetition" | "GetZendeskJwtLink") =>
+            Err(notify_error(infinity_core::messages::support::PETITION_UNAVAILABLE)),
+        ("petitioner", "GetCategoryHierarchicalInfo") => Ok(Value::tuple([
+            Value::Dict(vec![]), Value::Dict(vec![]), Value::Dict(vec![]), Value::Dict(vec![]),
+        ])),
+        ("petitioner", "GetMyPetitionsEx" | "GetPetitionMessages") => Ok(Value::list([])),
+        ("petitioner", "MarkAsRead") => Ok(Value::None),
+        ("petitioner", "HasOpenTickets") => Ok(Value::Bool(false)),
+        ("petitioner", "IsSerenity") => Ok(Value::Bool(true)),
+        // surveySvc.py treats the active ID as optional and ignores check and claim replies.
+        ("survey", "ClaimSurveyRewards" | "PerformSurveyChecks" | "GetActiveSurveyID") => Ok(Value::None),
+        // pvpFilamentSvc.py builds event data from these dictionaries.
+        ("pvpFilamentMgr", "GetAllEvents" | "GetActiveEvents") => Ok(Value::Dict(vec![])),
+        ("pvpFilamentMgr", "GetMostRecentEvent" | "GetNextEventDate") => Ok(Value::None),
+        ("pvpFilamentMgr", "JoinPVPQueue" | "LeavePVPQueue") => Err(notify_error(infinity_core::messages::pvp_filaments::UNAVAILABLE)),
+        ("voidSpaceMgr", "ClientIsReady") => Ok(Value::None),
+        ("voidSpaceMgr", "VoidSpacePlayerJump") => Err(notify_error(infinity_core::messages::void_space::UNAVAILABLE)),
+        ("starterShipcasterTravelMgr", "CanCharacterJump") => Err(notify_error(infinity_core::messages::shipcaster::UNAVAILABLE)),
+        ("solarsystemInterferenceMgr", "GetAllInterferenceBands") => Ok(Value::Dict(vec![])),
+        ("solarsystemInterferenceMgr", "GetLocalInterferenceState") => Ok(Value::reduce(
+            "solarsysteminterference.solarsystemInterferenceState.SolarsystemInterferenceState",
+            vec![
+                Value::Float(CLOSED_INTERFERENCE_LEVEL),
+                Value::Int(CLOSED_INTERFERENCE_LAST_DECAY_TICK_TIMESTAMP),
+                Value::Float(CLOSED_INTERFERENCE_DECREASE_PER_DECAY_TICK),
+                Value::Int(CLOSED_INTERFERENCE_DECAY_TICK_PERIOD),
+                Value::Float(CLOSED_INTERFERENCE_MAX_LEVEL),
+                Value::Float(CLOSED_INTERFERENCE_QUIESCENT_LEVEL),
+            ],
+            None,
+        )),
+        ("custom_agency_provider", "get_content_data") => Ok(Value::list([])),
+        ("worldTaskContentMgr", "GetDungeonShipRestrictions")
+        | ("custom_agency_provider", "warp_to_content") => Err(notify_error(infinity_core::messages::world_tasks::UNAVAILABLE)),
+        ("keeper", "GetOperationSpawnpointSolarSystem") => Ok(Value::None),
+        ("keeper", "IsOperationSite") => Ok(Value::Bool(false)),
+        ("keeper", "GetLevelEditor") => Err(notify_error(infinity_core::messages::npe::LEVEL_EDITOR_UNAVAILABLE)),
+        // structureControl.py and jump bridge readers treat None as no pilot or destination.
+        ("structureControl", "GetStructurePilot")
+        | ("structureJumpBridgeMgr", "GetJbStructureDestination" | "GetLinkedStructure") => Ok(Value::None),
+        // assetSafetyDeliverWindow.py unpacks destinations and the selected destination.
+        ("structureAssetSafety", "GetStructuresICanDeliverTo") => Ok(Value::tuple([Value::list([]), Value::None])),
+        // assetSafetySvc.py updates its wrap-name dictionary from this result.
+        ("structureAssetSafety", "GetWrapNames") => Ok(Value::Dict(vec![])),
+        // Structure action clients must see refusal, not an apparently successful mutation.
+        ("structureDeliveries", "Deliver")
+        | ("structureControl", "TakeControl" | "ReleaseControl")
+        | ("structureDocking", "Undock" | "Dock")
+        | ("structureVulnerability", "UpdateReinforceTimesFromClient")
+        | ("structureCargoDelivery", "DropOffItems")
+        | ("structureAssetSafety", "MoveEjectTimeGM" | "MoveSafetyWrapToStructure" | "MovePersonalAssetsToSafety" | "MoveCorpAssetsToSafety")
+        | ("structureCynoBeaconMgr", "CmdBridgeToStructureBeacon" | "CmdGroupJumpToStructureBeacon") => Err(notify_error(infinity_core::messages::structures::UNAVAILABLE)),
+        ("machoNet", "GetServiceInfo") => Ok(Value::Dict(vec![])),
+        ("air_npe", "is_air_npe_enabled") => Ok(Value::Bool(false)),
+        // Operations initialization consumes empty progress and no active category.
+        ("operationsManager", "get_character_progress") => Ok(Value::Dict(vec![])),
+        ("operationsManager", "get_active_category_id") => Ok(Value::None),
+        ("operationsManager", "get_operations_completed_at_least_once" | "get_mission_avoidance_systems") => Ok(Value::list([])),
+        ("operationsManager", "skip_task" | "activate_operation_in_solar_system" | "is_category_complete") => Ok(Value::Bool(false)),
+        ("operationsManager", "get_tutorial_state" | "is_main_tutorial_finished" | "has_skipped_tutorial" | "start_site" | "complete_category_for_character" | "block_task" | "unblock_task" | "get_category_state" | "process_client_event") => Err(notify_error(infinity_core::messages::npe::OPERATIONS_UNAVAILABLE)),
+
+        ("warpVectorMgr", "UseVector") => Err(notify_error(infinity_core::messages::warp_vector::UNAVAILABLE)),
+        // menuFunctions.py:DecryptItem cannot open media without a supported source; refuse without consuming the item.
+        ("encodedItems", "DecodeItem") => Err(notify_error(infinity_core::messages::encoded_items::DECODE_UNAVAILABLE)),
+        // invCache.py:AcceptPossibleRemovalTax requires a real price, never a fake zero.
+        ("invInventory", "GetPriceForItems") => Err(notify_error(infinity_core::messages::inventory::ITEM_PRICES_UNSUPPORTED)),
+
+        // ccSvc.py:_QAPickStarterSystem sorts the IDs and uses normal allocation when empty.
+        ("charUnboundMgr", "GetQAStarterSystemIDs") => Ok(Value::list([])),
+        // petitionWindow.py:CategoryScreen iterates characterID and characterName before selection.
+        ("charUnboundMgr", "GetCharacterInfo") => Ok(Value::list([])),
+        // evemissions/client/qa_tools.py:_select_mission stops on an empty candidate list.
+        ("agentMgr", "GetPlausibleMissionIDs") => Ok(Value::list([])),
+
+        // Multi-character training is not modelled; activation cannot consume anything.
+        ("userSvc", "GetUpdatedMultiCharacterTraining") => Ok(Value::list([])),
+        ("userSvc", "ActivateMultiTraining" | "ActivateSoulboundMultiTraining") => Err(notify_error(infinity_core::messages::skills::MULTI_CHARACTER_TRAINING_UNSUPPORTED)),
+        // skillQueueSvc.py invalidates its cache before fetching training slots.
+        ("userSvc", "InvalidateMultiCharacterTrainingCache") => Ok(Value::None),
+        ("userSvc", "ReverseRedeem"
+            | "ReportISKSpammer" | "CastUpvote" | "CastDownvote" | "ReportBot"
+            | "CreateRedeemTokenQA")
+        | ("communityTrackMgr", "change_qa_mode") => Err(notify_error(infinity_core::messages::account::ACTION_UNAVAILABLE)),
+
+        // ledgerSvc.py:LedgerSvc.GetStructuresForCorpData reads solarSystemID, itemID and itemName.
+        ("corpMiningLedger", "GetObserversWithMiningEvents") => Ok(Value::list([])),
+        // ledgerSvc.py:LedgerSvc.GetCorpData forwards rows to ledgerEntry.py:GetLedgerEntriesCorp;
+        // ledgerEntry.py:_GetDataForEntry reads eventDate, corporationID, characterID, typeID and quantity.
+        ("corpMiningLedger", "GetObserverLedger") => Ok(Value::list([])),
+
+        // schedulingSvc.py unpacks the extraction/event pair and iterates corp extractions.
+        ("moonExtractions", "GetExtractionAndEventIDFromStructureID") => Ok(Value::tuple([Value::None, Value::None])),
+        ("moonExtractions", "GetExtractionsForCorp") => Ok(Value::list([])),
+        ("moonExtractions", "GetMoonResourcesForStructure") => Ok(Value::Dict(vec![])),
+        ("moonExtractions", "StartNewExtraction" | "FractureChunkWithStructure" | "CancelExtraction") => Err(notify_error(infinity_core::messages::mining::MOON_EXTRACTION_UNAVAILABLE)),
+        ("structureCompressionMgr", "DecompressGasInStructure" | "GetMyGasDecompressionEfficiency" | "CompressItemInStructure") => Err(notify_error(infinity_core::messages::mining::STRUCTURE_COMPRESSION_UNAVAILABLE)),
+        ("autoMoonMining", "RequestMiningDetails") => Err(notify_error(infinity_core::messages::mining::AUTO_MOON_MINING_UNAVAILABLE)),
+        // OutputMaterialsSection iterates the per-cycle material dictionary.
+        ("autoMoonMining", "RequestMiningCycleOutput") => Ok(Value::Dict(vec![])),
+
+        // mobilecollect/client/mobilecollect_svc.py:MobilecollectService.OnUnisdkBindMobileSucceed
+        // ignores the reply and closes the open window.
+        ("mobileCollectMgr", "MobileBindSucceed") => Ok(Value::None),
+
+        // Guard handshake must refuse rather than return None and trigger an external fallback.
+        ("kiringMgr", "GetEveGuardServerAddress") => Err(notify_error(infinity_core::messages::platform::GUARD_UNAVAILABLE)),
+        ("kiringMgr", "ShouldKickCheater") => Ok(Value::Bool(false)),
+        ("eveguard_report", "verify_cloud_game_disable_key") => Ok(Value::Bool(false)),
+        ("eveguard_report", "heartbeat_started" | "heartbeat_stopped") => Ok(Value::None),
+        // characterSelection.py only blocks selection on a false reply.
+        ("multiLoginBlocker", "Login") => Ok(Value::Bool(true)),
+        ("kiringMgr", "RMTQuerySellOrdersByCharacterID") => Ok(Value::list([])),
+        ("kiringMgr", "GetUnisdkPaymentConfig") => Ok(Value::Dict(vec![])),
+        ("kiringMgr", "RMTSellIsk" | "RMTSignup" | "RMTCancelSignup" | "RMTSellCharacter"
+            | "RMTRetrySaleOrder" | "RMTRetrySaleOrderWhenLogin" | "RMTTakeBackItem"
+            | "RMTTakeBackItemWhenLogin" | "RMTTakeAwayItem") => Err(notify_error(infinity_core::messages::platform::RMT_UNAVAILABLE)),
+        ("kiringMgr", "PerformKiringServerSideAuthenticationFromCode" | "GetSAuthAid") => Err(notify_error(infinity_core::messages::platform::AUTH_UNAVAILABLE)),
+        // Face verification and webview bridges cannot issue external authentication.
+        ("faceverifyMgr", "FaceVerifySucceed")
+        | ("webviewAuthService", "GetWebviewForwardToken") => Err(notify_error(infinity_core::messages::platform::AUTH_UNAVAILABLE)),
+        ("kiringMgr", "PlaceKiringOrder" | "ActivateRedeemingCode") => Err(notify_error(infinity_core::messages::platform::PAYMENT_UNAVAILABLE)),
+
+        // NetEase account/payment gateway; endpoints are never contacted here.
+        ("kiringMgr", "GetKiringConfiguration") => Ok(Value::dict([
+            ("mode", s("release")),
+            ("client_id", s("infinity-emu")),
+            (
+                "endpoints",
+                Value::dict([("mpay", s("http://127.0.0.1/")), ("billing", s("http://127.0.0.1/")), ("redirect_uri", s("http://127.0.0.1/"))]),
+            ),
+            ("channels", Value::dict([("login", s("emu")), ("pay", s("emu")), ("app", s("emu"))])),
+        ])),
+        ("kiringMgr", "IsMonochromeStyleEnabled") => Ok(Value::Bool(false)),
+        // kiring.common.const.ANTI_ADDICTION_PASS_CODE
+        ("kiringMgr", "GetFaceRecognitionCode") => Ok(Value::tuple([Value::Int(ANTI_ADDICTION_PASS_CODE), s("")])),
+        ("kiringMgr", "GetAntiAddictionCode") => Ok(Value::Int(ANTI_ADDICTION_PASS_CODE)),
+        ("kiringMgr", "IsZhStoreEnabled") => Ok(Value::Bool(false)),
+
+        ("pingService", "Ping") => Ok(Value::None),
+        // {solarSystemID: slotKey} of alternative load systems; empty = load where the character is.
+        ("populationCap", "GetCharacterLoadSlot") => Ok(Value::Dict(vec![])),
+
+        // {raceID: {solarSystemID: population}}; empty = no starter system is capped.
+        ("populationCap", "GetCharacterCreationSystemPopulations") => Ok(Value::Dict(vec![])),
+
+        // Login reward campaigns: none running.
+        ("loginCampaignManager", "get_client_campaign_state") => Ok(Value::None),
+        // loginCampaignService.py:claim_reward returns early on None; no reward was claimed.
+        ("loginCampaignManager", "claim_reward") => Ok(Value::None),
+
+        _ => return None,
+    })
+}
+
+/// Fixed replies at the calendar/bookmark position in the dispatch chain.
+pub(super) fn social_early(call: &Call<'_>) -> Option<CallResult> {
+    Some(match (call.service, call.method) {
+        ("notificationMgr", "LogNotificationInteraction") => Ok(Value::None),
+        _ => return None,
+    })
+}
+
+/// Fixed replies at the character position in the dispatch chain.
+pub(super) fn social(call: &Call<'_>) -> Option<CallResult> {
+    Some(Ok(match (call.service, call.method) {
+        // combatLogPanel.py requests Brawl entries, not ordinary killmails.
+        ("charMgr", "GetRecentBrawlShipKillsAndLosses") => Value::list([]),
+        ("charMgr", "SetActivityStatus") => Value::None,
+        ("structureAssetSafety", "GetItemsInSafetyForCharacter" | "GetItemsInSafetyForCorp") => Value::list([]),
+        ("bannedwords", "check_words_allowed") => Value::None,
+        ("RWManager", "solarsystem_contains_rw_instances") => Value::Bool(false),
+        // lpStoreSvc.GetNearestDockableWithLPStoreForCorp looks up the corporation in this mapping.
+        ("RWManager", "get_closest_rw_stations") => Value::Dict(vec![]),
+        _ => return None,
+    }))
+}
+
+pub(super) fn fleets(call: &Call<'_>) -> Option<CallResult> {
+    Some(Ok(match (call.service, call.method) {
+        ("fleetObjectHandler", "GetActiveBridgeForShip") => Value::None,
+        _ => return None,
+    }))
+}
+
+#[cfg(all(test, feature = "tests-services"))]
+mod tests;

@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "source": {
+    "dataset": "EVE Online client static data",
+    "build": 3653293,
+    "authority": "Server-authored destination policy using SDE 3653293 map records; not recovered retail private locationLists.fsdbinary membership.",
+    "systems_selector": "systems.jsonl: solarSystemID (_key), regionID, constellationID, disable, center",
+    "anchors_selector": "solarsystemcontent.jsonl: select _key in systems.jsonl regionID 10000070; collect disruptedStargates.*.targetSolarSystemID; remove every regionID 10000070 system and every disable=true system; sort and deduplicate",
+    "krai_derivation": "Select live public non-disabled systems matching both region_id and constellation_id.",
+    "internal_derivation": "Select live public non-disabled systems in region_id, excluding the union of exclude_list_ids.",
+    "extraction_derivation": "For each origin, compute the arithmetic centroid of its anchors using live K-space system centers, never the moved Pochven origin center. Uniformly select public non-disabled ordinary K-space systems within radius_ly, inclusive; exclude Pochven, Zarzakh, Exordium, Jove and hidden regions. The radius corresponds to dogma attribute 3097.",
+    "exordium_derivation": "Select live public non-disabled systems in region_id; exclude the origin when selecting a destination.",
+    "validation": "Load once at startup and validate every referenced system, region and constellation against live SDE; require complete Pochven origin coverage and ordinary K-space anchors.",
+    "expected_counts_3653293": {
+      "4510": 9,
+      "4511": 9,
+      "4512": 9,
+      "4513": 6,
+      "4514": 18,
+      "4515": 3,
+      "4516": 28,
+      "4569_origins": 27,
+      "4569_anchor_memberships": 63,
+      "5079": 53
+    },
+    "unsupported_lists": [4796]
+  },
+  "krai": [
+    {"list_id": 4510, "region_id": 10000070, "constellation_id": 20000787},
+    {"list_id": 4511, "region_id": 10000070, "constellation_id": 20000788},
+    {"list_id": 4512, "region_id": 10000070, "constellation_id": 20000789}
+  ],
+  "home": {
+    "list_id": 4515,
+    "systems": [30001372, 30003504, 30002702]
+  },
+  "border": {
+    "list_id": 4513,
+    "systems": [30000192, 30010141, 30040141, 30045328, 30001381, 30020141]
+  },
+  "internal": {
+    "list_id": 4514,
+    "region_id": 10000070,
+    "exclude_list_ids": [4513, 4515]
+  },
+  "minor_victory": {
+    "list_id": 4516,
+    "systems": [
+      30004981, 30005330, 30002645, 30000163, 30003856, 30045338, 30045345,
+      30000182, 30002771, 30001400, 30002760, 30001401, 30000205, 30002795,
+      30001358, 30001390, 30001391, 30045354, 30001447, 30001383, 30045331,
+      30003076, 30003073, 30004244, 30001685, 30003464, 30002557, 30002575
+    ]
+  },
+  "extraction": {
+    "list_id": 4569,
+    "region_id": 10000070,
+    "radius_ly": 2.5,
+    "origins": [
+      {"origin": 30000021, "anchors": [30000017, 30000018]},
+      {"origin": 30000157, "anchors": [30000153, 30000156]},
+      {"origin": 30000192, "anchors": [30000190, 30000191, 30000193, 30000194, 30000207]},
+      {"origin": 30000206, "anchors": [30000201]},
+      {"origin": 30001372, "anchors": [30001371, 30002798]},
+      {"origin": 30001381, "anchors": [30001380]},
+      {"origin": 30001413, "anchors": [30001410]},
+      {"origin": 30001445, "anchors": [30001385, 30001443, 30001444, 30001446, 30001447, 30001448]},
+      {"origin": 30002079, "anchors": [30002076, 30002078, 30002080, 30002081]},
+      {"origin": 30002225, "anchors": [30002224]},
+      {"origin": 30002411, "anchors": [30002410, 30002412]},
+      {"origin": 30002652, "anchors": [30002650, 30002651, 30002653]},
+      {"origin": 30002702, "anchors": [30002700, 30002704]},
+      {"origin": 30002737, "anchors": [30002739, 30002740]},
+      {"origin": 30002770, "anchors": [30002769, 30002771]},
+      {"origin": 30002797, "anchors": [30002794, 30002798]},
+      {"origin": 30003046, "anchors": [30003045, 30003047, 30003050, 30003051, 30003054, 30003056]},
+      {"origin": 30003495, "anchors": [30003074, 30003494, 30003497, 30003498]},
+      {"origin": 30003504, "anchors": [30002789, 30003502, 30003503]},
+      {"origin": 30005005, "anchors": [30005004, 30005007]},
+      {"origin": 30005029, "anchors": [30005026]},
+      {"origin": 30010141, "anchors": [30000138]},
+      {"origin": 30020141, "anchors": [30000130]},
+      {"origin": 30031392, "anchors": [30002752, 30002818]},
+      {"origin": 30040141, "anchors": [30002791]},
+      {"origin": 30045328, "anchors": [30045322, 30045324]},
+      {"origin": 30045329, "anchors": [30045321, 30045342]}
+    ]
+  },
+  "exordium": {
+    "list_id": 5079,
+    "region_id": 10001004
+  }
+}

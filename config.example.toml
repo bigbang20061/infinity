@@ -1,5 +1,5 @@
 # Infinity server. Every key is optional; shown values are the defaults.
-# Precedence: environment variable (deployment keys only) > this file > default.
+# Precedence: documented environment variables > this file > default.
 
 [server]
 bind = "0.0.0.0:26000"              # env: BIND; existing server listener
@@ -8,6 +8,14 @@ node_id = 888444                    # env: NODE_ID; node ID the client sees
 system_capacity = 0                 # env: SYSTEM_CAPACITY; pilots per system before gate jumps queue, 0 = unlimited
 login_takeover = true               # replace the live session; false refuses duplicates with the client's generic not-accepting-connections message (no duplicate-specific localization)
 shutdown_flush_timeout_secs = 10    # server policy: bound on the position flush at shutdown
+client_write_timeout_secs = 30      # server policy: bound on one client or chat socket write; a stalled write ends the connection
+handshake_timeout_secs = 30       # server policy: total bound on one game handshake, accept to reply; 1..=86400
+max_pending_handshakes = 256      # server policy: simultaneous in-progress handshakes
+max_pending_handshakes_per_address = 16 # server policy: simultaneous handshakes from one source address
+login_failure_threshold = 10      # server policy: counted credential failures inside the window; 1..=100
+login_failure_window_secs = 60    # server policy: sliding credential-failure window; 1..=86400
+login_failure_cooldown_secs = 60  # server policy: refusal period for a saturated source; 1..=86400
+shutdown_reject_secs = 120       # server policy: refuse new logins this long before a planned shutdown; 1..=86400
 # Values checked by the client handshake; change only for another client build.
 macho_version = 496                 # env: MACHO_VERSION
 boot_version = 24.01                # env: BOOT_VERSION
@@ -39,6 +47,8 @@ connect_timeout_secs = 5            # server policy: timeout per connection atte
 checkout_timeout_secs = 30          # server policy: pooled connection wait timeout; 0 = wait forever
 startup_retry_secs = [1, 16]        # existing startup reconnect backoff: first and maximum delays, doubling
 schema_on_start = true              # existing behavior: apply the idempotent game schema on every start
+schema_downgrade_guard = true       # env: DATABASE_SCHEMA_DOWNGRADE_GUARD; refuse a recorded-then-superseded schema; false still records successful applies
+loss_tolerant_async_commit = true   # env: DATABASE_LOSS_TOLERANT_ASYNC_COMMIT; allow explicit loss-tolerant transactions only; false disables after restart
 
 [chat]
 bind = "0.0.0.0:5222"               # env: CHAT_BIND; existing XMPP listener
@@ -70,8 +80,10 @@ drain_secs = 10                     # bounded shutdown drain
 
 [lua]
 enabled = true                      # Load Lua scripts; false disables the VM.
-scripts_dir = "crates/server/lua"   # Directory containing the Lua scripts.
+scripts_dir = "crates/space-sim/lua"   # Directory containing the Lua scripts.
 mod_dirs = []                       # Additional independent Lua script roots.
+# content_data_dir = "content/adaption" # Published adaptation bundle root; LUA_CONTENT_DATA_DIR overrides it.
+content_pack_dir = "content-pack"   # Immutable retained package archive; LUA_CONTENT_PACK_DIR overrides it. Back up with the database.
 memory_limit_mb = 64                # Maximum memory for the Lua VM, in MiB.
 call_budget_ms = 1000               # Maximum wall-clock time per call.
 call_budget_instructions = 5000000  # Maximum Lua instructions per call.
@@ -80,9 +92,17 @@ store_value_limit_bytes = 65536     # Maximum encoded value size in the script s
 data_file_limit_bytes = 4194304     # Maximum bytes in one data.load JSON file; must be nonzero.
 # [lua.scripts.motd]                # Arbitrary per-script TOML settings.
 
-# Game parameters have no environment overrides.
+[game.daily_goals]
+enabled = true                      # env: DAILY_GOALS_ENABLED; false stops new assignments/progress/payments, preserves retained queries/claims
+payments_enabled = true             # env: DAILY_GOALS_PAYMENTS_ENABLED; false stops new payments only; successful receipts still replay
+# Restart to apply. Keep lua.enabled=true and retain content-pack/ for historical claims.
+history_page_maximum = 100          # env: DAILY_GOALS_HISTORY_PAGE_MAXIMUM; minimum client batch is 25
+rollover_batch_size = 64            # env: DAILY_GOALS_ROLLOVER_BATCH_SIZE; positive job batch limit
+qa_account_ids = []                 # env: DAILY_GOALS_QA_ACCOUNT_IDS; comma-separated positive unique IDs, empty disables QA
+
+# Game parameters have no environment overrides except documented operational settings.
 [expert_systems]
-enabled = false                      # advertise expert-system feature support to clients
+enabled = true                       # advertise expert-system feature support to clients
 [map]
 history_retention_hours = 48        # server event history retention; minimum 24 hours
 maintenance_secs = 3600             # server event history cleanup interval
@@ -91,6 +111,7 @@ maintenance_secs = 3600             # server event history cleanup interval
 spawn_distance_m = 5000.0          # GM NPC and debris default distance, server policy
 clear_radius_m = 100000.0          # default GM NPC clear radius, server policy
 max_spawn_count = 100              # per-command NPC spawn limit, server policy
+performance_testing = false        # env: GM_PERFORMANCE_TESTING; authorize explicit full-system performance-testing commands
 
 
 [accounts]
@@ -98,6 +119,7 @@ starting_plex = 1000                # existing SQL default for an account's PLEX
 character_slots = 3                 # server character-selection policy
 
 [characters]
+rename_enabled = true              # enables character renaming; a GM grant is still required
 starting_isk = 5000000.00           # finite, >= 0 and <= 9999999999999.99; 15 significant digits (f64 DBL_DIG): the largest two-decimal amount that survives decimal → f64 → PostgreSQL float8::numeric unchanged
 name_min_len = 3                    # server character-name validation policy
 name_max_len = 37                   # server character-name validation policy
@@ -110,6 +132,7 @@ broker_fee = 0.03                   # existing market default broker fee
 broker_fee_min_isk = 100            # market minimum broker fee
 sales_tax = 0.08                    # existing market default transaction tax
 max_order_days = 90                 # longest order duration offered by the market windows
+modification_delay_seconds = 300    # server order modification cooldown, appConst.mktModificationDelay default; 0 disables it
 npc_buy_ratio = 0.8                 # server market policy: fraction of the NPC sell price
 maintenance_secs = 60               # server market order maintenance cadence
 order_history_days = 90             # server closed-order history retention
@@ -118,6 +141,11 @@ price_history_days = 365            # server market price-history retention
 
 [repair]
 cost_multiplier = 1.0               # station repair: multiplier on computed base price per hitpoint; finite and positive
+
+[repairable_ship]
+payment_retention_days = 30          # recovery payment window after a ship loss; positive days
+delivery_seconds = 3600              # fixed delivery leg after the later of payment and repair completion; positive seconds
+withdrawal_retention_days = 30       # withdrawal window after delivery completes; positive days
 
 [trade]
 idle_timeout_secs = 1800            # durable idle trade cancellation, in seconds
@@ -148,11 +176,24 @@ decline_loss = -0.01                # existing decline or quit penalty; 0 disabl
 
 [combat]
 bounty_multiplier = 1.0             # existing behavior: NPC bounty payout unchanged
+bounty_payout_interval_secs = 1200  # seconds from a character's first unpaid NPC bounty kill to its durable payout
 lock_time_factor = 40000            # existing player targeting formula factor
 lock_time_min_secs = 0.5            # existing player targeting minimum
 lock_time_max_secs = 60             # existing player targeting maximum
 npc_think_ms = 1000                 # existing once-per-second NPC thinking cadence
 npc_target_loss_range_factor = 2.0  # existing server target-loss policy
+# Server combat checkpoint policy: distinct aggregate keys across active and sealed batches, not events.
+progress_key_capacity = 4096        # env: COMBAT_PROGRESS_KEY_CAPACITY
+# In-flight batch handles share that key capacity; they do not each add another 4096 keys.
+progress_pending_batches = 4        # env: COMBAT_PROGRESS_PENDING_BATCHES
+# Server policy: minimum final shield, armor and structure damage resonance after
+# all dogma modifiers; finite, above 0 and at most 1. Restart required.
+resonance_floor = 0.05
+# Transient NPC wreck/loot item-ID reservation: one block per running system,
+# always large enough for a complete natural generation; refills below a quarter
+# of the block are serialized by this per-actor failure cooldown, not a timer.
+npc_wreck_id_block_size = 4096    # env: COMBAT_NPC_WRECK_ID_BLOCK_SIZE
+npc_wreck_id_retry_ms = 1000      # env: COMBAT_NPC_WRECK_ID_RETRY_MS
 
 [npc]
 belt_rats = true                    # existing behavior: region pirates spawn when a pilot warps to a belt
@@ -164,9 +205,14 @@ hacked_site_linger_secs = 600       # existing hacked-site linger before removal
 
 [crimewatch]
 concord_enabled = true              # existing behavior: CONCORD responds to criminals in high-sec
+police_delay_secs = 5               # server policy: warning before independent faction-police NPC arrival
+police_fleet_size = 3               # server policy: maximum officers per pursuit (1..=5)
+police_spawn_range = 10000.0        # server policy: arrival offset in metres
 weapons_timer_secs = 60             # existing weapons timer duration
 pvp_timer_secs = 900                # existing PvP timer duration
 criminal_timer_secs = 900           # existing criminal timer duration
+npc_timer_secs = 300                # crimewatch.const npcTimerTimeout
+disapproval_timer_secs = 300        # crimewatch.const disapprovalTimerTimeout
 engagement_secs = 300               # existing engagement duration
 outlaw_threshold = -5.0             # existing security status threshold for outlaws
 highsec_threshold = 0.45            # existing high-sec threshold for CONCORD response
@@ -181,6 +227,8 @@ killmail_attacker_window_secs = 300 # existing window before older damage stops 
 belt_regrowth_secs = 7200           # existing delay before an emptied belt grows back
 ledger_retention_days = 90          # client ledger horizon; server retention deletion policy
 ledger_maintenance_secs = 3600      # server ledger cleanup interval
+progress_aggregation_secs = 1       # env: MINING_PROGRESS_AGGREGATION_SECS; bounded worker interval
+progress_batch_rows = 256           # env: MINING_PROGRESS_BATCH_ROWS; maximum ledger rows per job
 ore_rocks = [15, 25]                # existing ore rocks per belt field range
 ore_rock_m3 = [4000, 25000]         # existing ore rock volume range
 ice_rocks = [6, 11]                 # existing ice rocks per field range
@@ -220,6 +268,9 @@ history_days = 90                   # server completed-job history retention
 [fleets]
 reconnect_timeout_secs = 120        # server seat-retention policy, 1..=120; client stops reconnecting after two minutes
 
+[random_jump]
+block_safety_green = false          # server policy: refuse random-jump filaments at green safety only when enabled
+
 [corporations]
 min_management_skill_level = 1      # existing minimum Corporation Management skill level
 initial_shares = 1000               # founding and one-time NULL-total startup backfill; later changes do not alter issued totals
@@ -227,8 +278,15 @@ max_bulletins = 10                  # existing corporation/alliance bulletin lim
 office_slots_per_station = 24       # server office capacity policy; capacity was not shipped
 office_rent_base_isk = 100000       # server minimum office rent
 office_rent_per_security_isk = 900000 # server additional rent at security 1
+office_impound_release_fraction = 0.5  # server impound release price as a fraction of current period rent
 bills_maintenance_secs = 600        # server billing maintenance cadence
 advance_billing_days = 7            # server advance-billing policy
+role_removal_cooldown_secs = 86400     # server delay after all corporation rights are removed
+friendly_fire_delay_secs = 86400    # server policy: friendly-fire change waiting period
+medal_creation_fee = 5000000        # server policy: medal template creation ISK
+medal_award_fee = 50000             # server policy: ISK per recipient per award
+recruitment_ad_base_fee_isk = 500000 # client advertisement placement quotation
+recruitment_ad_daily_fee_isk = 250000 # client quotation per advertised day
 
 [contracts]
 maintenance_secs = 60               # existing auction settlement cadence
@@ -258,10 +316,47 @@ position_snapshot_secs = 30         # server position persistence interval; boun
 mailbox_budget = 10000              # server space actor mailbox depth budget
 # Restart required. Shape data is unavailable; enabled collisions use one sphere per ball.
 collisions = false
+# Seconds without pilots or observers before an automatic unload. Default 1800;
+# 0 disables; nonzero minimum 60. env: SPACE_IDLE_UNLOAD_SECS. Restart required.
+idle_unload_secs = 1800
+# Consecutive unfinished loaded snapshot periods before new loaded use pauses.
+# Positive; default 3. Period is position_snapshot_secs. Restart required.
+# env: SPACE_LOADED_SNAPSHOT_FAILURE_PERIODS
+loaded_snapshot_failure_periods = 3
 
 [bounty]
 kill_right_lifetime_days = 30       # server kill-right lifetime policy
 kill_right_suspect_secs = 900        # server kill-right activation policy
+
+# Server-authored ESS/DBS balance and bank access policy. No PvP-loss input.
+[ess]
+min_output_ppm = 1000000
+max_output_ppm = 2000000
+equilibrium_ppm = 1500000
+time_interval_seconds = 86400
+target_daily_bounty_isk = 1000000000
+max_step_down_ppm = 100000
+idle_step_ppm = 50000
+direct_basis_points = 6000
+main_basis_points = 3900
+reserve_basis_points = 100
+main_theft_payout_basis_points = 8000 # independent of bounty allocation
+autopayment_interval_seconds = 9900
+buffer_time_seconds = 360
+reserve_pulse_interval_seconds = 60
+reserve_bank_max_payout_isk = 15000000
+reserve_bank_time_access_factor = 1.5
+reserve_window_access_factor = 1.5
+reserve_payout_exponent_lead = 2.0
+reserve_payout_exponent_tail = 2.0
+reserve_payout_padding_value = 0.0
+early_payout_threshold_factor = 0.6666666666666666
+late_payout_threshold_factor = 0.3333333333333333
+
+# Organization transition and raw member-standing server policy.
+[facwar]
+transition_seconds = 86400
+minimum_member_standing = -5.0
 
 [telemetry]
 # B batches occurrence counts; D also delivers detailed reports.
@@ -270,3 +365,16 @@ client_error_log_mode = "B"
 [shared_settings]
 max_payload_bytes = 262144          # Maximum encoded UTF-8 bytes per permanent link.
 max_nesting_depth = 64              # Server resource policy; implementation ceiling is 64.
+
+[progress]
+# env: PROGRESS_PERMANENT_RETRY_LIMIT; 1..100; the next explicit permanent rejection turns a durable receipt terminal.
+permanent_retry_limit = 5
+
+[game.fitting]
+# Server policy; positive maximum hulls per station multi-fitting request.
+max_ships_per_request = 30
+
+[game.safe_logoff]
+# Server policy; positive simulation seconds before authoritative safe departure.
+# Default 30. Restart required.
+countdown_seconds = 30

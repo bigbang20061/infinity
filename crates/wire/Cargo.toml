@@ -1,0 +1,20 @@
+[package]
+name = "infinity-wire"
+description = "Packet framing, framed marshal transport and machoNet packets"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+marshal = { path = "../marshal" }
+infinity-core = { path = "../core" }
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+flate2 = "1"
+bytes.workspace = true
+prost = "0.13"
+prost-types = "0.13"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

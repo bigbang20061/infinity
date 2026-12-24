@@ -1,15 +1,10 @@
-//! Shared initialization for unit tests using the default game configuration.
+//! Host-only process and connection boundary regressions.
+//! Runtime fixtures and actor helpers live in the runtime crate's private tests.
 
-use std::sync::Once;
+#[cfg(not(feature = "tests-runtime"))]
+compile_error!("No host test domain selected; enable tests-runtime. Gameplay tests belong to infinity-space-sim.");
 
-mod lua_events;
-
-pub(crate) fn init_config() -> &'static crate::config::game::GameConfig {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        let mut config = crate::config::game::GameConfig::default();
-        config.space.collisions = true;
-        crate::config::init_game(config).expect("initializing test game configuration");
-    });
-    crate::config::game()
-}
+#[cfg(feature = "tests-runtime")]
+mod handshake;
+#[cfg(feature = "tests-runtime")]
+mod startup;

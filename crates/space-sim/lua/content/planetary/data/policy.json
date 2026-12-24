@@ -1,0 +1,12 @@
+{
+  "bands": 30,
+  "mean": [40, 120],
+  "hotspots": 8,
+  "width": [0.12, 0.40],
+  "radial_samples": 512,
+  "pressure_rings": 256,
+  "pressure_cutoff_sigma": 9,
+  "pressure_per_day": 0.08,
+  "half_life_hours": 48,
+  "max_pressure": 0.80
+}
